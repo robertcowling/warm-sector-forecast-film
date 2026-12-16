@@ -13,7 +13,7 @@ MS_MPH = 2.23694
 PX_PER_MPH = 0.07
 FLOOR_MPH = 6.0                       # light air still drifts at this pace, its own direction kept
 FADE = 20
-GLOW_RADIUS, GLOW = 6, 0.35
+GLOW_RADIUS, GLOW = 5, 0.7
 
 
 def beaufort_mph(b):
@@ -33,7 +33,7 @@ def wind_px(u, v, box=None):
 
 
 class Flow:
-    def __init__(self, size, n=6000, trail=28, life=(90, 160), seed=3):
+    def __init__(self, size, n=6000, trail=40, life=(100, 180), seed=3):
         self.size, self.n, self.trail = size, n, trail
         self.rng = np.random.default_rng(seed)
         w, h = size
@@ -77,30 +77,34 @@ class Flow:
         w, h = self.size
         hx = np.clip((self.hist[:, -1, 0] * 0.5).astype(np.int32), 0, speed_mph.shape[1] - 1)
         hy = np.clip((self.hist[:, -1, 1] * 0.5).astype(np.int32), 0, speed_mph.shape[0] - 1)
-        col = self.ramp_colour(speed_mph[hy, hx], ramp)                      # (n, 3)
-        life = self.life_alpha() * alpha
-        acc_a = np.zeros(w * h, np.float64)
-        acc_c = np.zeros((3, w * h), np.float64)
+        head = speed_mph[hy, hx]
+        col = self.ramp_colour(head, ramp)                                  # (n, 3)
+        life = self.life_alpha() * alpha * np.interp(head, [5.0, 40.0], [0.55, 1.0])   # light air is fainter
         depth = np.minimum(self.age, self.trail - 1)                        # a young particle's trail is short
-        for j in range(self.trail - 1):
-            f = ((j + 1) / (self.trail - 1)) ** 1.3
-            for s in (0.0, 0.5):
-                px = self.hist[:, j, 0] * (1 - s) + self.hist[:, j + 1, 0] * s
-                py = self.hist[:, j, 1] * (1 - s) + self.hist[:, j + 1, 1] * s
-                a = life * f * (j >= self.trail - 1 - depth)
-                ok = (px >= 0) & (px < w - 1) & (py >= 0) & (py < h - 1) & (a > 0.004)
-                if not ok.any():
-                    continue
-                x0, y0 = px[ok].astype(np.int32), py[ok].astype(np.int32)
-                fx, fy = px[ok] - x0, py[ok] - y0
-                aa, cc = a[ok], col[ok]
-                for dx, dy, wt in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)),
-                                   (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
-                    idx = (y0 + dy) * w + (x0 + dx)
-                    wa = aa * wt
-                    acc_a += np.bincount(idx, wa, w * h)
-                    for i in range(3):
-                        acc_c[i] += np.bincount(idx, wa * cc[:, i], w * h)
+        j = np.arange(self.trail - 1)
+        f = ((j + 1) / (self.trail - 1)) ** 1.3
+        idxs, was, cols = [], [], []
+        for s in (0.0, 0.5):
+            px = self.hist[:, :-1, 0] * (1 - s) + self.hist[:, 1:, 0] * s          # (n, trail-1)
+            py = self.hist[:, :-1, 1] * (1 - s) + self.hist[:, 1:, 1] * s
+            a = life[:, None] * f[None, :] * (j[None, :] >= (self.trail - 1 - depth)[:, None])
+            ok = (px >= 0) & (px < w - 1) & (py >= 0) & (py < h - 1) & (a > 0.004)
+            px, py, a = px[ok], py[ok], a[ok]
+            cc = np.broadcast_to(col[:, None, :], ok.shape + (3,))[ok]
+            x0, y0 = px.astype(np.int32), py.astype(np.int32)
+            fx, fy = px - x0, py - y0
+            for dx, dy, wt in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)),
+                               (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+                idxs.append((y0 + dy) * w + (x0 + dx))
+                was.append(a * wt)
+                cols.append(cc)
+        acc_a = np.zeros(w * h)
+        acc_c = np.zeros((3, w * h))
+        if idxs:
+            idx, wa, cc = np.concatenate(idxs), np.concatenate(was), np.concatenate(cols)
+            acc_a = np.bincount(idx, wa, w * h)
+            for i in range(3):
+                acc_c[i] = np.bincount(idx, wa * cc[:, i], w * h)
         A = np.minimum(1.0, acc_a)
         C = acc_c / np.maximum(acc_a, 1e-6)
         img = np.zeros((h, w, 4), np.uint8)

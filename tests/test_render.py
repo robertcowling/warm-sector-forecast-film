@@ -1,0 +1,86 @@
+from datetime import timedelta
+
+import numpy as np
+import pytest
+
+from film.data import load_forecast
+from film.palettes import PALETTES
+from film.render import Film
+from tests.fake_bucket import FakeFetcher, utc
+
+RUN = utc(2026, 12, 17, 0)
+
+
+@pytest.fixture(scope="module")
+def film3():
+    f = FakeFetcher([(RUN, 132, 90)])
+    return Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=800)
+
+
+def test_frame_size_and_count(film3):
+    assert film3.n_frames == 600
+    assert film3.frame(0).size == (1080, 1920)
+
+
+def test_clock_is_even(film3):
+    gaps = {round((film3.time_at(k + 1) - film3.time_at(k)).total_seconds()) for k in range(0, 539)}
+    assert max(gaps) - min(gaps) <= 1
+    assert film3.time_at(0) == film3.fc.start
+    assert film3.time_at(599) == film3.fc.end
+
+
+def test_words_inside_safe_areas(film3):
+    for k in (0, 300, 599):
+        for x0, y0, x1, y1 in film3.text_boxes(k):
+            assert 220 <= y0 and y1 <= 1540, (k, (x0, y0, x1, y1))
+            assert not (x1 > 940 and y1 > 1000), (k, (x0, y0, x1, y1))
+
+
+def test_title_matches_days():
+    f = FakeFetcher([(RUN, 51, 51)])
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    assert film.title == "The next two days"
+
+
+def test_gust_line_matches_clock_day():
+    f = FakeFetcher([(utc(2026, 12, 17, 12), 132, 90)])
+    film = Film(load_forecast(f, utc(2026, 12, 17, 21, 30)), PALETTES["sea-glass"], fetch=f, particles=200)
+    assert film.day_index(0) == 0                       # tonight's lead-in shows the first day's figure
+    assert film.gusts[0].day == film.fc.days[0]
+    last = film.n_frames - 1
+    assert film.day_index(last) == len(film.fc.days) - 1
+
+
+def test_calm_film_still_has_moving_particles():
+    """No low under 1000 hPa and 3 m/s everywhere: the particles still show."""
+    times = [RUN + timedelta(hours=h) for h in range(3, 133, 3)]
+    calm = {t: {"u": np.full((26, 41), 3.0), "gust": np.full((26, 41), 5.0)} for t in times}
+    f = FakeFetcher([(RUN, 132, 90)], calm)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=2000)
+    a, b = np.asarray(film.particle_layer(100)), np.asarray(film.particle_layer(140))
+    assert (a[..., 3] > 20).sum() > 3000
+    assert np.abs(a.astype(int) - b.astype(int)).sum() > 0
+
+
+def test_isobars_are_labelled_with_their_pressure():
+    """A pressure field falling 1 hPa per degree north: labels are multiples of 4 hPa, clear of the words, over sea."""
+    times = [RUN + timedelta(hours=h) for h in range(1, 133)]
+    lat = np.linspace(65.0, 40.0, 26)[:, None] * np.ones((1, 41))
+    fields = {t: {"mslp": 1060.0 - lat} for t in times}
+    f = FakeFetcher([(RUN, 132, 90)], fields)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    labels = film.isobar_labels(film.time_at(100))
+    assert len(labels) >= 4
+    land = film.box.land_mask()
+    for x, y, text in labels:
+        assert int(text) % 4 == 0
+        assert y > 560 and not land[int(y), int(x)]
+
+
+def test_county_lines_drawn_on_land_only():
+    f = FakeFetcher([(RUN, 132, 90)])
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    a = np.asarray(film.county_layer())[..., 3]
+    land = film.box.coverage() > 0.01
+    assert (a > 40).sum() > 5000
+    assert (a[~land] > 40).sum() == 0

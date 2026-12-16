@@ -59,8 +59,8 @@ def test_mapbox_round_trip_and_uk_placement():
     x, y = FILM_BOX.xy(lon, lat)
     gl, ga = FILM_BOX.lonlat_grid(1)
     assert abs(gl[int(y), int(x)] - lon) < 0.05 and abs(ga[int(y), int(x)] - lat) < 0.05
-    assert 440 <= FILM_BOX.xy(-1.0, 60.85)[1] <= 520           # Shetland's top under the title
-    assert 1480 <= FILM_BOX.xy(-5.2, 49.95)[1] <= 1540         # the Lizard above the credits
+    assert 550 <= FILM_BOX.xy(-1.0, 60.85)[1] <= 590           # Shetland's top under the words
+    assert 1620 <= FILM_BOX.xy(-5.2, 49.95)[1] <= 1660         # the Lizard, map full bleed below
 
 
 def test_land_mask_has_britain_and_ireland_not_sea():
@@ -69,6 +69,6 @@ def test_land_mask_has_britain_and_ireland_not_sea():
     for lon, lat in ((-1.5, 53.0), (-8.0, 53.0), (-4.2, 57.2)):
         x, y = FILM_BOX.xy(lon, lat)
         assert m[int(y), int(x)]
-    for lon, lat in ((-12.0, 54.0), (2.5, 54.5)):
+    for lon, lat in ((-11.0, 54.0), (2.5, 54.5)):
         x, y = FILM_BOX.xy(lon, lat)
         assert not m[int(y), int(x)]

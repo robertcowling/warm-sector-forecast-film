@@ -85,7 +85,9 @@ class MapBox:
     @lru_cache(maxsize=4)
     def coverage(self, scale: int = 3):
         """Land coverage 0..1 per pixel, anti-aliased."""
-        img = self._draw_land(scale).resize(self.size, Image.BOX)
+        img = self._draw_land(scale)
+        img = img.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5))      # seal slivers between files
+        img = img.resize(self.size, Image.BOX)
         return np.asarray(img, dtype=np.float32) / 255.0
 
     def land_mask(self, scale: int = 3):
@@ -98,9 +100,9 @@ class MapBox:
         return np.clip(edge / 255.0, 0, 1)
 
 
-# The UK from Shetland's top (y ~480, under the title) to the Lizard (y ~1510, above the credits), the Atlantic
+# The UK from Shetland's top (y ~570, under the words) to the Lizard (y ~1640), full bleed below, the Atlantic
 # to the west and the near continent to the east.
-FILM_BOX = MapBox.fit(60.86, 480, 49.95, 1510, -3.0, (1080, 1920))
+FILM_BOX = MapBox.fit(60.86, 570, 49.95, 1640, -3.4, (1080, 1920))
 
 
 # ── counties ───────────────────────────────────────────────────────────────────────────────────────
