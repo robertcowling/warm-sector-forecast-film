@@ -9,6 +9,7 @@ short cross-fade, so nothing on screen flickers.
 
 import math
 import os
+from collections import namedtuple
 from datetime import timedelta
 
 import numpy as np
@@ -35,10 +36,15 @@ RAIN_A_MM, RAIN_A = [0.05, 0.3, 1.0, 3.0, 8.0], [0.0, 0.26, 0.42, 0.55, 0.66]
 
 # where the words sit (top band and foot), all inside Instagram's safe areas
 X0, MAX_W = 60, 860
-Y_KICKER, Y_TITLE, Y_DAY, Y_GUST, Y_CREDIT = 236, 262, 384, 446, 494
+Y_KICKER, Y_TITLE, Y_DAY, Y_GUST = 236, 262, 384, 446
+SLOT_W = 320                            # the open look's timeline: a third of 960 px a day
 VEIL_TOP = (420, 560)
 ISOBAR_ALPHA, COUNTY_ALPHA = 0.5, 0.45
-LABEL_X = (110, 520, 900)               # the columns where isobars carry their value                  # fully veiled above the first, clear below the second; no foot: full bleed
+LABEL_X = (110, 520, 900)               # the columns where isobars carry their value
+
+
+Word = namedtuple("Word", "xy text font colour alpha slot")
+VEILS = {"open": (300, 600, 0.8), "chart": (430, 600, 0.86), "serif": (540, 680, 0.88)}   # from y, to y, strongest
 
 
 def _font(path, size):
@@ -57,8 +63,9 @@ def part_of_day(t):
 
 
 class Film:
-    def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=8000, box=FILM_BOX, seed=3):
-        self.fc, self.p, self.box, self.fps = fc, palette, box, fps
+    def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=8000, box=FILM_BOX, seed=3,
+                 look="open"):
+        self.fc, self.p, self.box, self.fps, self.look = fc, palette, box, fps, look
         self.S = int(round(seconds * fps))
         self.n_frames = int(round((seconds + hold) * fps))
         self.fetch = fetch or Fetcher(cache_dir="cache")
@@ -78,9 +85,17 @@ class Film:
         self._flow, self._fk = None, None
         self.labels = [part_of_day(self.time_at(k)) for k in range(self.n_frames)]
         self.days_at = [self.day_index(k) for k in range(self.n_frames)]
+        names = [f"{d:%A}" for d in fc.days]
+        lab_day = [names.index(l.split(" ")[0]) if l.split(" ")[0] in names else (0 if l.split(" ")[0] not in names and k < self.S // 2 else len(names) - 1)
+                   for k, l in enumerate(self.labels)]
+        self.slot_seq = [[(self.labels[k], True) if lab_day[k] == s else (names[s], False) for k in range(self.n_frames)]
+                         for s in range(len(names))]
         self._base = self._make_base()
         self._coast = self._make_coast()
         self._veil = self._make_veil()
+        self._grain = self._make_grain()
+        self._chart = self._make_graticule() if look == "chart" else None
+        self.f_num = _font(GLOOCK, 60)
         self.f_kicker, self.f_title = _font(INTER, 28), _font(GLOOCK, 96)
         self.f_day, self.f_gust = _font(INTER_B, 44), _font(INTER, 30)
         self.f_credit, self.f_low, self.f_iso = _font(INTER, 20), _font(INTER_B, 24), _font(INTER, 21)
@@ -118,13 +133,43 @@ class Film:
 
     def _make_veil(self):
         y = np.arange(self.H, dtype=np.float32)
-        a = (1 - np.clip((y - VEIL_TOP[0]) / (VEIL_TOP[1] - VEIL_TOP[0]), 0, 1)) * 0.9
-        a = a * a * (3 - 2 * a)
+        y0, y1, top = VEILS[self.look]
+        a = 1 - np.clip((y - y0) / (y1 - y0), 0, 1)
+        a = a * a * (3 - 2 * a) * top
         t = (y / self.H)[:, None]
         col = np.array(self.p.sea_top) * (1 - t) + np.array(self.p.sea_bottom) * t
         layer = np.zeros((self.H, self.W, 4), np.uint8)
         layer[..., :3] = col[:, None, :]
         layer[..., 3] = (a * 255)[:, None]
+        return Image.fromarray(layer)
+
+    def _make_grain(self):
+        """A fixed, faint paper grain over the whole picture, words included, so it reads as a print."""
+        g = np.random.default_rng(11).normal(0, 1, (self.H, self.W)).astype(np.float32)
+        g = np.asarray(Image.fromarray(((g * 40) + 128).clip(0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.6)), np.float32)
+        layer = np.zeros((self.H, self.W, 4), np.uint8)
+        light = g > 128
+        layer[..., :3] = np.where(light[..., None], 255, 0)
+        layer[..., 3] = (np.abs(g - 128) * 0.16).clip(0, 255).astype(np.uint8)
+        return Image.fromarray(layer)
+
+    def _make_graticule(self):
+        """Hairline meridians and parallels every 5 degrees, over the veil too, like a chart."""
+        sc = 3
+        img = Image.new("L", (self.W * sc, self.H * sc), 0)
+        d = ImageDraw.Draw(img)
+        lats = np.linspace(40, 70, 301)
+        for lon in range(-30, 35, 5):
+            xs, ys = self.box.xy(np.full_like(lats, lon), lats)
+            d.line(list(zip((xs * sc).tolist(), (ys * sc).tolist())), fill=255, width=sc)
+        lons = np.linspace(-35, 35, 301)
+        for lat in range(40, 75, 5):
+            xs, ys = self.box.xy(lons, np.full_like(lons, lat))
+            d.line(list(zip((xs * sc).tolist(), (ys * sc).tolist())), fill=255, width=sc)
+        a = np.asarray(img.resize((self.W, self.H), Image.BOX), np.float32) / 255.0
+        layer = np.zeros((self.H, self.W, 4), np.uint8)
+        layer[..., :3] = self.p.ink
+        layer[..., 3] = (a * 0.16 * 255).astype(np.uint8)
         return Image.fromarray(layer)
 
     # ── rain ──────────────────────────────────────────────────────────────────────────────────────
@@ -308,23 +353,93 @@ class Film:
             f = _font(path, size)
         return f
 
-    def _words(self, k, draw=None):
-        """[(xy, text, font, colour, alpha)] for frame k."""
+    def _credit(self):
+        return "warmsector.com  ·  ECMWF forecast, CC BY 4.0"
+
+    def _words(self, k):
+        """[Word] for frame k. A slot is one place on screen: when its words change, the old fade out first."""
         ink, muted = tuple(self.p.ink), tuple(self.p.muted)
-        out = [((X0, Y_KICKER), "warmsector.com", self.f_kicker, muted, 1.0),
-               ((X0 - 4, Y_TITLE), self.title, self.f_title, ink, 1.0)]
-        label, a = self._fade_pair(self.labels, k)
-        out.append(((X0, Y_DAY), label, self.f_day, ink, a))
-        i, a = self._fade_pair(self.days_at, k)
-        text = self._gust_text(i)
-        out.append(((X0, Y_GUST), text, self._fit(text, INTER, 30), muted, a))
-        out.append(((X0, Y_CREDIT), f"ECMWF IFS forecast, CC BY 4.0 · run {self.fc.run_label}", self.f_credit,
-                    muted, 1.0))
-        return out
+        i, ga = self._fade_pair(self.days_at, k)
+        g = self.gusts[i]
+        out = []
+        if self.look == "open":
+            f = self.f_kicker
+            out.append(Word(((self.W - f.getlength(self._credit())) / 2, 232), self._credit(), f, muted, 1, "kick"))
+            f = _font(GLOOCK, 104)
+            out.append(Word(((self.W - f.getlength(self.title)) / 2, 256), self.title, f, ink, 1, "title"))
+            for s, seq in enumerate(self.slot_seq):
+                (text, bold), a = self._fade_pair(seq, k)
+                f = _font(INTER_B if bold else INTER, 27)
+                cx = X0 + SLOT_W * (s + 0.5)
+                out.append(Word((cx - f.getlength(text) / 2, 384), text, f, ink if bold else muted, a, f"day{s}"))
+            num = f"{g.mph} mph"
+            what = ("strongest gust" if g.kind == "gust" else "strongest mean wind") + (f", {g.place}" if g.place else "")
+            fw = self._fit_w(what, INTER, 24, MAX_W - 40 - self.f_num.getlength(num))
+            w = self.f_num.getlength(num) + 20 + fw.getlength(what)
+            x = (self.W - w) / 2
+            out.append(Word((x, 452), num, self.f_num, ink, ga, "num"))
+            out.append(Word((x + self.f_num.getlength(num) + 20, 484), what, fw, muted, ga, "what"))
+        elif self.look == "chart":
+            out.append(Word((X0, 236), self._credit(), self.f_kicker, muted, 1, "kick"))
+            out.append(Word((X0 - 4, 262), self.title, self.f_title, ink, 1, "title"))
+            label, a = self._fade_pair(self.labels, k)
+            out.append(Word((X0, 398), label, _font(GLOOCK, 50), ink, a, "day"))
+            text = f"Gusts to {g.mph} mph" + (f", {g.place}" if g.place else "") if g.kind == "gust" else \
+                f"Winds to {g.mph} mph" + (f", {g.place}" if g.place else "")
+            out.append(Word((X0, 470), text, self._fit_w(text, INTER, 28, MAX_W), muted, ga, "gust"))
+        else:
+            words = self.title.split(" ")
+            lines = [" ".join(words[:2]), " ".join(words[2:])] if len(words) > 2 else [self.title]
+            out.append(Word((X0, 226), self._credit(), self.f_kicker, muted, 1, "kick"))
+            f = _font(GLOOCK, 118)
+            for n, line in enumerate(lines):
+                out.append(Word((X0 - 6, 256 + 112 * n), line, f, ink, 1, f"title{n}"))
+            y = 256 + 112 * len(lines) + 30
+            label, a = self._fade_pair(self.labels, k)
+            out.append(Word((X0, y), label, _font(GLOOCK, 46), muted, a, "day"))
+            text = f"{g.mph} mph " + ("gusts" if g.kind == "gust" else "winds") + (f", {g.place}" if g.place else "")
+            out.append(Word((X0, y + 64), text, self._fit_w(text, INTER, 26, MAX_W), muted, ga, "gust"))
+        return [w for w in out if w.text]
+
+    def _fit_w(self, text, path, size, width):
+        f = _font(path, size)
+        while f.getlength(text) > width and size > 16:
+            size -= 1
+            f = _font(path, size)
+        return f
+
+    def timeline_x(self, k):
+        """Where 'now' sits on the open look's line: each day a third of it, by London clock time."""
+        loc = self.time_at(k).astimezone(LONDON)
+        days = self.fc.days
+        if loc.date() < days[0]:
+            return float(X0)
+        if loc.date() > days[-1]:
+            return float(X0 + SLOT_W * len(days))
+        i = days.index(loc.date())
+        frac = (loc.hour * 3600 + loc.minute * 60 + loc.second) / 86400
+        return X0 + SLOT_W * (i + frac)
 
     def text_boxes(self, k):
         d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-        return [tuple(int(v) for v in d.textbbox(xy, text, font=f)) for xy, text, f, _c, a in self._words(k) if a > 0]
+        return [tuple(int(v) for v in d.textbbox(w.xy, w.text, font=w.font)) for w in self._words(k) if w.alpha > 0]
+
+    def _marks(self, k, img):
+        """The open look's timeline and the chart look's rule."""
+        d = ImageDraw.Draw(img)
+        ink = tuple(self.p.ink)
+        if self.look == "open":
+            y = 436
+            d.line([(X0, y), (X0 + SLOT_W * len(self.fc.days), y)], fill=ink + (60,), width=2)
+            for s in range(1, len(self.fc.days)):
+                x = X0 + SLOT_W * s
+                d.line([(x, y - 7), (x, y + 7)], fill=ink + (70,), width=2)
+            x = self.timeline_x(k)
+            d.line([(X0, y), (x, y)], fill=ink + (200,), width=3)
+            d.ellipse([x - 13, y - 13, x + 13, y + 13], fill=ink + (40,))
+            d.ellipse([x - 7, y - 7, x + 7, y + 7], fill=ink + (255,))
+        elif self.look == "chart":
+            d.line([(X0, 380), (self.W - X0, 380)], fill=ink + (90,), width=2)
 
     # ── the frame ─────────────────────────────────────────────────────────────────────────────────
     def frame(self, k):
@@ -338,14 +453,15 @@ class Film:
         img.alpha_composite(self.label_layer(t))
         img.alpha_composite(self.lows_layer(t))
         img.alpha_composite(self._veil)
-        words = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        d = ImageDraw.Draw(words)
-        for xy, text, f, colour, a in self._words(k):
-            if a > 0.01:
+        if self._chart is not None:
+            img.alpha_composite(self._chart)
+        self._marks(k, img)
+        for w in self._words(k):
+            if w.alpha > 0.01:
                 layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-                ImageDraw.Draw(layer).text(xy, text, font=f, fill=colour + (int(255 * a),))
-                words.alpha_composite(layer)
-        img.alpha_composite(words)
+                ImageDraw.Draw(layer).text(w.xy, w.text, font=w.font, fill=w.colour + (int(255 * w.alpha),))
+                img.alpha_composite(layer)
+        img.alpha_composite(self._grain)
         return img.convert("RGB")
 
     def cover(self, k):

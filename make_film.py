@@ -29,6 +29,7 @@ def main(argv=None):
     ap.add_argument("--seconds", type=float, default=18.0)
     ap.add_argument("--particles", type=int, default=8000)
     ap.add_argument("--cache", default="cache")
+    ap.add_argument("--look", default="open", choices=["open", "chart", "serif"])
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     now = datetime.now(timezone.utc)
@@ -45,7 +46,7 @@ def main(argv=None):
         film0 = None
         frames = []
         for p in PALETTES.values():
-            film = Film(fc, p, seconds=a.seconds, fetch=fetch, particles=a.particles)
+            film = Film(fc, p, seconds=a.seconds, fetch=fetch, particles=a.particles, look=a.look)
             k = film.best_frame() if film0 is None else film0.best_frame()
             film0 = film0 or film
             t = time.time()
@@ -61,11 +62,11 @@ def main(argv=None):
         print(os.path.join(a.out, "sheet.jpg"))
         return 0
 
-    film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles)
+    film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles, look=a.look)
     if a.stills:
         for s in a.stills.split(","):
             k = min(film.n_frames - 1, int(round(float(s) * film.fps)))
-            film.frame(k).save(os.path.join(a.out, f"still-{palette.name}-{s}s.jpg"), quality=92)
+            film.frame(k).save(os.path.join(a.out, f"still-{palette.name}-{a.look}-{s}s.jpg"), quality=92)
         return 0
     from film.encode import write_outputs
     return write_outputs(film, a.out, audio=a.audio or None)

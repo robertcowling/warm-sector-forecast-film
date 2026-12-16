@@ -29,9 +29,19 @@ def test_clock_is_even(film3):
     assert film3.time_at(599) == film3.fc.end
 
 
-def test_words_inside_safe_areas(film3):
-    for k in (0, 300, 599):
-        for x0, y0, x1, y1 in film3.text_boxes(k):
+LOOKS = ("open", "chart", "serif")
+
+
+@pytest.fixture(scope="module", params=LOOKS)
+def looks(request):
+    f = FakeFetcher([(RUN, 132, 90)])
+    return Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200,
+                look=request.param)
+
+
+def test_words_inside_safe_areas(looks):
+    for k in (0, 150, 300, 450, 599):
+        for x0, y0, x1, y1 in looks.text_boxes(k):
             assert 220 <= y0 and y1 <= 1540, (k, (x0, y0, x1, y1))
             assert not (x1 > 940 and y1 > 1000), (k, (x0, y0, x1, y1))
 
@@ -86,11 +96,19 @@ def test_county_lines_drawn_on_land_only():
     assert (a[~land] > 40).sum() == 0
 
 
-def test_changing_words_never_overlap(film3):
+def test_changing_words_never_overlap(looks):
     """When the part of day or the day's gust changes, the old words fade out before the new ones fade in."""
-    for k in range(film3.n_frames):
-        rows = {}
-        for xy, text, _f, _c, a in film3._words(k):
-            if a > 0.01:
-                rows.setdefault(xy[1], set()).add(text)
-        assert all(len(v) == 1 for v in rows.values()), (k, rows)
+    for k in range(looks.n_frames):
+        slots = {}
+        for w in looks._words(k):
+            if w.alpha > 0.01:
+                slots.setdefault(w.slot, set()).add(w.text)
+        assert all(len(v) == 1 for v in slots.values()), (k, slots)
+
+
+def test_open_look_marks_the_day_on_a_line(looks):
+    if looks.look != "open":
+        pytest.skip("timeline only in the open look")
+    xs = [looks.timeline_x(k) for k in range(0, looks.n_frames, 30)]
+    assert xs == sorted(xs) and 60 <= xs[0] and xs[-1] <= 1020
+    assert xs[-1] - xs[0] > 600
