@@ -1,0 +1,115 @@
+"""The MP4, the cover and the facts.
+
+H.264 through the ffmpeg that imageio-ffmpeg bundles: yuv420p, BT.709, +faststart, 30 fps. Silent unless an audio
+file is given; then it is cut to the film's length, evened out (loudness -14 LUFS) and faded out over the last two
+seconds. A film must stay under 20 MB (the Shopify CDN the Instagram poster uses): if it is not, it is encoded
+again a little more coarsely.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+
+import imageio_ffmpeg
+
+from .data import LONDON
+
+MAX_BYTES = 20 * 1024 * 1024 - 256 * 1024
+
+
+def _ffmpeg():
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _video_args(crf):
+    return ["-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-pix_fmt", "yuv420p",
+            "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-movflags", "+faststart"]
+
+
+def _audio_args(audio, seconds):
+    if not audio:
+        return [], ["-an"]
+    fade = max(0.0, seconds - 2.0)
+    return (["-i", audio],
+            ["-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}",
+             "-af", f"loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st={fade:.3f}:d=2",
+             "-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
+
+
+def encode(frames, path, fps=30, audio=None, crf=20):
+    """Write frames (PIL images, all one size) to an MP4; returns the number of frames."""
+    frames = iter(frames)
+    first = next(frames)
+    w, h = first.size
+    with tempfile.TemporaryDirectory() as tmp:
+        video = os.path.join(tmp, "video.mp4") if audio else path
+        p = subprocess.Popen([_ffmpeg(), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                              "-r", str(fps), "-i", "-", *_video_args(crf), "-an", video], stdin=subprocess.PIPE)
+        p.stdin.write(first.convert("RGB").tobytes())
+        n = 1
+        for fr in frames:
+            p.stdin.write(fr.convert("RGB").tobytes())
+            n += 1
+        p.stdin.close()
+        if p.wait() != 0:
+            raise RuntimeError("ffmpeg failed")
+        if audio:
+            ins, outs = _audio_args(audio, n / fps)
+            subprocess.run([_ffmpeg(), "-v", "error", "-y", "-i", video, *ins, "-c:v", "copy", *outs,
+                            "-movflags", "+faststart", path], check=True)
+    return n
+
+
+def shrink(path, crf):
+    """Re-encode an MP4 more coarsely in place (audio copied)."""
+    tmp = path + ".tmp.mp4"
+    subprocess.run([_ffmpeg(), "-v", "error", "-y", "-i", path, *_video_args(crf), "-c:a", "copy", tmp], check=True)
+    shutil.move(tmp, path)
+
+
+def facts(film):
+    """What is in the film, for the caption and the release notes: every figure a model value."""
+    low = None
+    for tr in film.tracks:
+        for i, c in tr.items():
+            if low is None or c["hPa"] < low["hPa"]:
+                when = film.times[i].astimezone(LONDON)
+                low = {"hPa": int(round(c["hPa"])), "when": f"{when:%A} {when:%H}:00", "lat": c["lat"], "lon": c["lon"]}
+    return {
+        "made": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+        "run": film.fc.run_label,
+        "palette": film.p.name,
+        "title": film.title,
+        "days": [d.isoformat() for d in film.fc.days],
+        "gusts": [{"day": g.day.isoformat(), "mph": g.mph, "place": g.place, "kind": g.kind} for g in film.gusts],
+        "deepest_low": low,
+        "seconds": round(film.n_frames / film.fps, 2),
+    }
+
+
+def write_outputs(film, out, audio=None, crf=20, progress=print):
+    """film.mp4, cover.jpg and meta.json in `out`; returns 0."""
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, "film.mp4")
+
+    def frames():
+        for k in range(film.n_frames):
+            if k % 60 == 0:
+                progress(f"  frame {k}/{film.n_frames}")
+            yield film.frame(k)
+    encode(frames(), path, fps=film.fps, audio=audio, crf=crf)
+    while os.path.getsize(path) >= MAX_BYTES and crf < 35:
+        crf += 3
+        progress(f"  {os.path.getsize(path) / 1e6:.1f} MB: again at crf {crf}")
+        shrink(path, crf)
+    img, _ = film.cover(film.best_frame())
+    img.save(os.path.join(out, "cover.jpg"), quality=92)
+    with open(os.path.join(out, "meta.json"), "w", encoding="utf8") as fh:
+        json.dump(facts(film), fh, indent=1)
+    progress(f"{path}: {os.path.getsize(path) / 1e6:.1f} MB")
+    return 0

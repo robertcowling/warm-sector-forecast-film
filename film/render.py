@@ -350,6 +350,34 @@ class Film:
         img.alpha_composite(words)
         return img.convert("RGB")
 
+    def cover(self, k):
+        """(image, text boxes): frame k's map under a deeper veil with the title large, in two lines, inside the
+        middle of the picture that the profile grid shows (y 240 to 1680)."""
+        t = self.time_at(k)
+        img = self._base.copy()
+        img.alpha_composite(self.rain_layer(t))
+        img.alpha_composite(self.isobar_layer(t))
+        img.alpha_composite(self.particle_layer(k))
+        img.alpha_composite(self.county_layer())
+        img.alpha_composite(self._coast)
+        y = np.arange(self.H, dtype=np.float32)
+        a = (1 - np.clip((y - 560) / 200, 0, 1)) * 0.9
+        a = a * a * (3 - 2 * a)
+        veil = np.array(self._veil).copy()
+        veil[..., 3] = (a * 255)[:, None]
+        img.alpha_composite(Image.fromarray(veil))
+        d = ImageDraw.Draw(img)
+        big = _font(GLOOCK, 150)
+        words = self.title.split(" ")
+        lines = [" ".join(words[:2]), " ".join(words[2:])] if len(words) > 2 else [self.title]
+        items = [((X0, 262), "warmsector.com", self.f_kicker, self.p.muted)]
+        items += [((X0 - 6, 300 + 150 * i), line, big, self.p.ink) for i, line in enumerate(lines)]
+        boxes = []
+        for xy, text, f, colour in items:
+            d.text(xy, text, font=f, fill=tuple(colour))
+            boxes.append(tuple(int(v) for v in d.textbbox(xy, text, font=f)))
+        return img.convert("RGB"), boxes
+
     def best_frame(self):
         """The frame on the clock's strongest day at its windiest step: the cover and the sheet's moment."""
         best, kbest = -1.0, self.S // 3
