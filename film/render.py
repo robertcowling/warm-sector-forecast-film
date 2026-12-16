@@ -26,7 +26,7 @@ FONTS = os.path.join(HERE, "..", "fonts")
 GLOOCK, INTER, INTER_B = (os.path.join(FONTS, f) for f in ("Gloock-Regular.ttf", "Inter-Regular.ttf", "Inter-Bold.ttf"))
 MS_MPH = 2.23694
 WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
-FADE_FRAMES = 10
+FADE_FRAMES = 16
 WARM_UP = 60
 
 # rain, mm/h: where each of the palette's five colours sits, and how opaque the wash is
@@ -285,14 +285,16 @@ class Film:
 
     # ── words ─────────────────────────────────────────────────────────────────────────────────────
     def _fade_pair(self, seq, k):
-        """(current, previous, alpha of current): previous is shown fading out for FADE_FRAMES after a change."""
+        """(shown, alpha) for a value that changes now and then: after a change the old value fades out over the
+        first half of FADE_FRAMES and the new one fades in over the second, so the two never overlap."""
         cur = seq[k]
         j = k
         while j > 0 and seq[j - 1] == cur:
             j -= 1
         if j == 0 or k - j >= FADE_FRAMES:
-            return cur, None, 1.0
-        return cur, seq[j - 1], smooth((k - j) / FADE_FRAMES)
+            return cur, 1.0
+        q = (k - j) / FADE_FRAMES
+        return (seq[j - 1], smooth(1 - 2 * q)) if q < 0.5 else (cur, smooth(2 * q - 1))
 
     def _gust_text(self, i):
         g = self.gusts[i]
@@ -311,15 +313,11 @@ class Film:
         ink, muted = tuple(self.p.ink), tuple(self.p.muted)
         out = [((X0, Y_KICKER), "warmsector.com", self.f_kicker, muted, 1.0),
                ((X0 - 4, Y_TITLE), self.title, self.f_title, ink, 1.0)]
-        cur, prev, a = self._fade_pair(self.labels, k)
-        out.append(((X0, Y_DAY), cur, self.f_day, ink, a))
-        if prev:
-            out.append(((X0, Y_DAY), prev, self.f_day, ink, 1 - a))
-        cur, prev, a = self._fade_pair(self.days_at, k)
-        for i, al in ((cur, a), (prev, 1 - a)):
-            if i is not None:
-                text = self._gust_text(i)
-                out.append(((X0, Y_GUST), text, self._fit(text, INTER, 30), muted, al))
+        label, a = self._fade_pair(self.labels, k)
+        out.append(((X0, Y_DAY), label, self.f_day, ink, a))
+        i, a = self._fade_pair(self.days_at, k)
+        text = self._gust_text(i)
+        out.append(((X0, Y_GUST), text, self._fit(text, INTER, 30), muted, a))
         out.append(((X0, Y_CREDIT), f"ECMWF IFS forecast, CC BY 4.0 · run {self.fc.run_label}", self.f_credit,
                     muted, 1.0))
         return out

@@ -84,3 +84,13 @@ def test_county_lines_drawn_on_land_only():
     land = film.box.coverage() > 0.01
     assert (a > 40).sum() > 5000
     assert (a[~land] > 40).sum() == 0
+
+
+def test_changing_words_never_overlap(film3):
+    """When the part of day or the day's gust changes, the old words fade out before the new ones fade in."""
+    for k in range(film3.n_frames):
+        rows = {}
+        for xy, text, _f, _c, a in film3._words(k):
+            if a > 0.01:
+                rows.setdefault(xy[1], set()).add(text)
+        assert all(len(v) == 1 for v in rows.values()), (k, rows)
