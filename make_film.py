@@ -28,7 +28,7 @@ def main(argv=None):
     ap.add_argument("--sheet", action="store_true")
     ap.add_argument("--stills", default="")
     ap.add_argument("--audio", default="")
-    ap.add_argument("--seconds", type=float, default=18.0)
+    ap.add_argument("--seconds", type=float, default=24.0)
     ap.add_argument("--particles", type=int, default=9000)
     ap.add_argument("--cache", default="cache")
     ap.add_argument("--weekend", action="store_true", help="Your weekend forecast: the coming Friday to Sunday")

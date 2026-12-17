@@ -19,15 +19,15 @@ def film3():
 
 
 def test_frame_size_and_count(film3):
-    assert film3.n_frames == 600
+    assert film3.n_frames == 870                     # 24 s of forecast and the 5 s rain-total close
     assert film3.frame(0).size == (1080, 1920)
 
 
 def test_clock_is_even(film3):
-    gaps = {round((film3.time_at(k + 1) - film3.time_at(k)).total_seconds()) for k in range(0, 539)}
+    gaps = {round((film3.time_at(k + 1) - film3.time_at(k)).total_seconds()) for k in range(0, film3.S - 2)}
     assert max(gaps) - min(gaps) <= 1
     assert film3.time_at(0) == film3.fc.start
-    assert film3.time_at(599) == film3.fc.end
+    assert film3.time_at(film3.S - 1) == film3.fc.end == film3.time_at(film3.n_frames - 1)
 
 
 def test_words_inside_safe_areas(film3):

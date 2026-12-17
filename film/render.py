@@ -22,6 +22,7 @@ from .globe import Globe, ease as ease5
 from .gust import daily_gusts
 from .lows import LowPath, low_tracks
 from .sat import Satellite
+from .story import RainStats, day_captions
 from .particles import Flow, soft_blur, wind_px
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +48,14 @@ COAST_LIFT = 0.10                       # how much the land is lifted above the 
 WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.10, 0.18, 0.26, 0.34]
 ISOBAR_ALPHA, COUNTY_ALPHA = 0.8, 0.55
 LABEL_X = (110, 520, 900)               # the columns where isobars carry their value
+KEY_BAND_W = 600                        # the close's banded key
+Y_CAP = 1712                            # the day's caption, just above the key (below Instagram's line, Rob's choice)
+END, END_XF = 5.0, 30                   # the closing map of the period's total rain (s), and its cross-fade (frames)
+TOTAL_BANDS = [0, 5, 10, 20, 30, 50]    # the close: each county's average total, mm, in these bands (50 and over)
+PLACES = [("Aberdeen", -2.10, 57.15), ("Inverness", -4.22, 57.48), ("Edinburgh", -3.19, 55.95),
+          ("Glasgow", -4.25, 55.86), ("Newcastle", -1.61, 54.97), ("Belfast", -5.93, 54.60),
+          ("Manchester", -2.24, 53.48), ("Birmingham", -1.90, 52.48), ("Norwich", 1.30, 52.63),
+          ("Cardiff", -3.18, 51.48), ("London", -0.13, 51.51), ("Plymouth", -4.14, 50.37)]
 
 
 Word = namedtuple("Word", "xy text font colour alpha slot")
@@ -69,7 +78,7 @@ def part_of_day(t):
 
 
 class Film:
-    def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3,
+    def __init__(self, fc, palette, seconds=24.0, hold=END, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3,
                  satellite=True, marble=True, made=None):
         self.fc, self.p, self.box, self.fps = fc, palette, box, fps
         self.S = int(round(seconds * fps))
@@ -125,12 +134,83 @@ class Film:
         self.f_credit, self.f_low, self.f_iso = _font(INTER, 20), _font(INTER_B, 28), _font(INTER, 21)
         self.f_lowL = _font(INTER_B, 30)
         self.f_key, self.f_keys = _font(INTER_B, 22), _font(INTER, 18)
+        self.f_cap, self.f_place = _font(GLOOCK, 40), _font(INTER, 22)
+        self._stats = None
+
+    # ── the story: captions and the total ─────────────────────────────────────────────────────────
+    def stats(self):
+        """Hourly rain over land and the period's total (fetched once, only by a runner that needs it)."""
+        if self._stats is None:
+            self._stats = RainStats(self.fc, self.fetch, self.lon2, self.lat2)
+        return self._stats
+
+    def captions(self):
+        if getattr(self, "_caps", None) is None:
+            self._caps = day_captions(self.stats(), self.gusts, self.paths, self.fc.days)
+        return self._caps
+
+    def end_q(self, k):
+        """0 through the forecast, rising to 1 as the closing total map takes over."""
+        return smooth((k - self.S) / END_XF) if k >= self.S else 0.0
+
+    def end_out(self, k):
+        """The forecast's own words leave over the first half of the close's cross-fade..."""
+        return smooth(2 * (k - self.S) / END_XF) if k >= self.S else 0.0
+
+    def end_in(self, k):
+        """...and the close's words arrive over the second, so the two never overlap."""
+        return smooth(2 * (k - self.S) / END_XF - 1) if k >= self.S else 0.0
+
+    def band_colours(self):
+        """A colour per band: the palette's rain ramp stretched over the six, the driest a pale tint of the land."""
+        land, r = tuple(self.p.land), [tuple(c) for c in self.p.rain]
+        mix = lambda a, b, q: tuple(int(a[i] * (1 - q) + b[i] * q) for i in range(3))
+        return [land, mix(land, r[0], 0.5), r[0], r[2], r[3], r[4]]           # each band a clear step on
+
+    def total_layer(self):
+        """Each county filled with its band of average rain over the period; the sea left quiet."""
+        if getattr(self, "_total_img", None) is None:
+            from .geo import _geojson, _polygons
+            tot = self.stats().county_totals()
+            cols = self.band_colours()
+            sc = 2
+            img = Image.new("RGBA", (self.W * sc, self.H * sc), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            for n, f in enumerate(_geojson("uk-counties.geojson")["features"], start=1):
+                if n not in tot:
+                    continue
+                band = int(np.searchsorted(TOTAL_BANDS, tot[n], side="right")) - 1
+                fill = cols[max(0, band)] + (235,)
+                for poly in _polygons(f["geometry"]):
+                    xs, ys = self.box.xy([q[0] for q in poly[0]], [q[1] for q in poly[0]])
+                    d.polygon(list(zip((xs * sc).tolist(), (ys * sc).tolist())), fill=fill)
+            self._total_img = img.resize((self.W, self.H), Image.LANCZOS)
+        return self._total_img
+
+    def place_layer(self):
+        """A few towns and cities: a small dot and the name, haloed in the sea colour."""
+        if getattr(self, "_places", None) is None:
+            layer = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
+            d = ImageDraw.Draw(layer)
+            ink, halo = tuple(self.p.ink), tuple(self.p.sea_bottom)
+            for name, lon, lat in PLACES:
+                x, y = (float(v) for v in self.box.xy(lon, lat))
+                d.ellipse([x - 4, y - 4, x + 4, y + 4], fill=ink + (230,), outline=halo + (255,), width=2)
+                left = name in ("Belfast", "Glasgow", "Inverness", "Plymouth", "Cardiff")
+                d.text((x - 10 if left else x + 10, y), name, font=self.f_place, fill=ink + (225,),
+                       anchor="rm" if left else "lm", stroke_width=3, stroke_fill=halo + (200,))
+            self._places = layer
+        return self._places
 
     # ── time ──────────────────────────────────────────────────────────────────────────────────────
     def time_at(self, k):
         if k >= self.S - 1:
             return self.fc.end
         return self.fc.start + (self.fc.end - self.fc.start) * (k / (self.S - 1))
+
+    def day_start(self, i):
+        """The first map frame of day i (its caption's arrival)."""
+        return next((k for k in range(self.n_frames) if self.days_at[k] == i), 0)
 
     def day_index(self, k):
         d = self.time_at(k).astimezone(LONDON).date()
@@ -419,21 +499,50 @@ class Film:
             (text, bold), a = self._fade_pair(seq, k)
             f = _font(INTER_B if bold else INTER, 27)
             cx = X0 + self.slot_w * (s + 0.5)
-            out.append(Word((cx - f.getlength(text) / 2, Y_DAYS), text, f, ink if bold else muted, a, f"day{s}"))
+            out.append(Word((cx - f.getlength(text) / 2, Y_DAYS), text, f, ink if bold else muted,
+                            a * (1 - self.end_out(k)), f"day{s}"))
         num = f"{g.mph} mph"
         what = ("strongest gust" if g.kind == "gust" else "strongest mean wind") + (f", {g.place}" if g.place else "")
         fw = self._fit_w(what, INTER, 24, MAX_W - 40 - self.f_num.getlength(num))
         w = self.f_num.getlength(num) + 20 + fw.getlength(what)
         x = (self.W - w) / 2
-        out.append(Word((x, Y_NUM), num, self.f_num, ink, ga, "num"))
-        out.append(Word((x + self.f_num.getlength(num) + 20, Y_NUM + 32), what, fw, muted, ga, "what"))
+        q, qi = self.end_out(k), self.end_in(k)
+        out.append(Word((x, Y_NUM), num, self.f_num, ink, ga * (1 - q), "num"))
+        out.append(Word((x + self.f_num.getlength(num) + 20, Y_NUM + 32), what, fw, muted, ga * (1 - q), "what"))
+        if self.fc.rain:                       # the day's caption, just above the key
+            cap, ca = self._fade_pair([self.captions()[d] for d in self.days_at], k)
+            fc_ = self._fit_w(cap, GLOOCK, 40, 820)
+            out.append(Word(((self.W - fc_.getlength(cap)) / 2, Y_CAP), cap, fc_, ink, ca * (1 - q), "cap"))
+        if qi > 0:                             # the close: the period's rain added up
+            mm, place = self.stats().wettest()
+            head = "Rain, all weekend" if self.fc.weekend else "Rain, all told"
+            f = _font(INTER_B, 30)
+            out.append(Word(((self.W - f.getlength(head)) / 2, Y_DAYS - 6), head, f, ink, qi, "endhead"))
+            num, what = f"{mm} mm", "wettest county" + (f", {place}" if place else "")
+            fw = self._fit_w(what, INTER, 24, MAX_W - 40 - self.f_num.getlength(num))
+            w = self.f_num.getlength(num) + 20 + fw.getlength(what)
+            x = (self.W - w) / 2
+            out.append(Word((x, Y_NUM), num, self.f_num, ink, qi, "endnum"))
+            out.append(Word((x + self.f_num.getlength(num) + 20, Y_NUM + 32), what, fw, muted, qi, "endwhat"))
         # the key, low down and just clear of Instagram's caption: a bar each for rain and wind, ends named
         kx0 = (self.W - 2 * KEY_W - KEY_GAP) / 2
-        for n, (name, lo, hi) in enumerate((("Rain", "light", "heavy"), ("Wind", "calm", "gale"))):
+        keys = [(0, "key0", "Rain", "light", "heavy", 1 - q), (1, "key1", "Wind", "calm", "gale", 1 - q)]
+        if qi > 0:                             # the close's key: the bands, named under their edges
+            bx = (self.W - KEY_BAND_W) / 2
+            name = "Rain over the weekend, county average" if self.fc.weekend else "Rain, county average"
+            out.append(Word((bx, KEY_Y - 34), name, self.f_key, ink, qi, "keyT"))
+            seg = KEY_BAND_W / len(TOTAL_BANDS)
+            for j, mm in enumerate(TOTAL_BANDS[1:], start=1):
+                t = f"{mm}"
+                out.append(Word((bx + seg * j - self.f_keys.getlength(t) / 2, KEY_Y + 16), t, self.f_keys, muted, qi,
+                                f"keyT{j}"))
+            out.append(Word((bx + KEY_BAND_W - self.f_keys.getlength("mm"), KEY_Y + 16), "mm", self.f_keys, muted, qi,
+                            "keyTmm"))
+        for n, tag, name, lo, hi, a in keys:
             bx = kx0 + n * (KEY_W + KEY_GAP)
-            out.append(Word((bx, KEY_Y - 34), name, self.f_key, ink, 1, f"key{n}"))
-            out.append(Word((bx, KEY_Y + 16), lo, self.f_keys, muted, 1, f"key{n}lo"))
-            out.append(Word((bx + KEY_W - self.f_keys.getlength(hi), KEY_Y + 16), hi, self.f_keys, muted, 1, f"key{n}hi"))
+            out.append(Word((bx, KEY_Y - 34), name, self.f_key, ink, a, tag))
+            out.append(Word((bx, KEY_Y + 16), lo, self.f_keys, muted, a, tag + "lo"))
+            out.append(Word((bx + KEY_W - self.f_keys.getlength(hi), KEY_Y + 16), hi, self.f_keys, muted, a, tag + "hi"))
         return [w for w in out if w.text]
 
     def _fit_w(self, text, path, size, width):
@@ -458,7 +567,7 @@ class Film:
     def text_boxes(self, k, key=True):
         d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         return [tuple(int(v) for v in d.textbbox(w.xy, w.text, font=w.font)) for w in self._words(k)
-                if w.alpha > 0 and (key or not w.slot.startswith("key"))]
+                if w.alpha > 0 and (key or not w.slot.startswith(("key", "cap")))]
 
     def _key(self, img):
         """The key's bars: rain as its own colour ramp, wind as the silver wash with streaks lengthening along it."""
@@ -497,22 +606,39 @@ class Film:
                 bar.putalpha(mask)
                 layer.alpha_composite(bar, (bx, KEY_Y))
             self._key_img = layer
-        img.alpha_composite(self._key_img)
+            self._key_rain = Image.new("RGBA", img.size, (0, 0, 0, 0))   # the close: the bands, side by side
+            self._key_rain.alpha_composite(dusk)
+            bd = ImageDraw.Draw(self._key_rain)
+            bx, seg = (self.W - KEY_BAND_W) / 2, KEY_BAND_W / len(TOTAL_BANDS)
+            for j, c in enumerate(self.band_colours()):
+                bd.rounded_rectangle([bx + seg * j + 2, KEY_Y - 2, bx + seg * (j + 1) - 2, KEY_Y + H + 2], 4,
+                                     fill=c + (255,))
+        q = getattr(self, "_q", 0.0)
+        img.alpha_composite(self._key_img if q <= 0 else Image.blend(self._key_img, self._key_rain, q))
 
     def _marks(self, k, img):
         """The timeline: a hairline across the days, ticks between them, filled up to a dot at now; and the key."""
+        self._q = self.end_q(k)
         self._key(img)
-        d = ImageDraw.Draw(img)
         ink = tuple(self.p.ink)
         y = Y_LINE
-        d.line([(X0, y), (X0 + self.slot_w * len(self.fc.days), y)], fill=ink + (60,), width=2)
+        a = 1 - self.end_out(k)
+        if a <= 0.01:
+            return
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        x1 = X0 + self.slot_w * len(self.fc.days)
+        d.rounded_rectangle([X0, y - 4, x1, y + 4], 4, fill=ink + (70,))
         for s in range(1, len(self.fc.days)):
             x = X0 + self.slot_w * s
-            d.line([(x, y - 7), (x, y + 7)], fill=ink + (70,), width=2)
+            d.line([(x, y - 11), (x, y + 11)], fill=ink + (90,), width=3)
         x = self.timeline_x(k)
-        d.line([(X0, y), (x, y)], fill=ink + (200,), width=3)
-        d.ellipse([x - 13, y - 13, x + 13, y + 13], fill=ink + (40,))
-        d.ellipse([x - 7, y - 7, x + 7, y + 7], fill=ink + (255,))
+        d.rounded_rectangle([X0, y - 4, max(X0 + 8, x), y + 4], 4, fill=ink + (225,))
+        d.ellipse([x - 17, y - 17, x + 17, y + 17], fill=ink + (45,))
+        d.ellipse([x - 10, y - 10, x + 10, y + 10], fill=ink + (255,))
+        if a < 1:
+            layer.putalpha(layer.getchannel("A").point(lambda v: int(v * a)))
+        img.alpha_composite(layer)
 
     # ── the frame ─────────────────────────────────────────────────────────────────────────────────
     def frame(self, k):
@@ -525,7 +651,16 @@ class Film:
         img.alpha_composite(self.county_layer())
         img.alpha_composite(self._coast)
         img.alpha_composite(self.label_layer(t))
+        img.alpha_composite(self.place_layer())
         img.alpha_composite(self.lows_layer(t))
+        q = self.end_q(k)
+        if q > 0:                                       # the close: the period's rain added up, on a quiet map
+            end = self._base.copy()
+            end.alpha_composite(self.total_layer())
+            end.alpha_composite(self.county_layer())
+            end.alpha_composite(self._coast)
+            end.alpha_composite(self.place_layer())
+            img = Image.blend(img, end, q)
         img.alpha_composite(self._veil)
         self._letter(img, [w for w in self._words(k) if w.alpha > 0.01], k)
         return img.convert("RGB")

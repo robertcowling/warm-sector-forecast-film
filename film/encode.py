@@ -106,6 +106,10 @@ def facts(film):
         "gusts": [{"day": g.day.isoformat(), "mph": g.mph, "place": g.place, "kind": g.kind} for g in film.gusts],
         "deepest_low": low,
         "seconds": round(film.n_video / film.fps, 2),
+        "captions": film.captions() if film.fc.rain else [],
+        "wettest": dict(zip(("mm", "county"), film.stats().wettest())) if film.fc.rain else None,
+        "day_starts_s": [round((film.lead + film.day_start(i)) / film.fps, 2) for i in range(len(film.fc.days))],
+        "close_s": round((film.lead + film.S) / film.fps, 2),
     }
 
 

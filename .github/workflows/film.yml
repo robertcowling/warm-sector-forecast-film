@@ -15,6 +15,10 @@ on:
         description: "Colourway (blank: the day's rotation)"
         required: false
         default: ''
+      run:
+        description: "ECMWF run to use, ISO (blank: the latest with gusts)"
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -43,8 +47,9 @@ jobs:
       - id: plan
         env:
           PALETTE: ${{ inputs.palette }}
+          RUN: ${{ inputs.run }}
         run: |
-          python make_film.py out --weekend --plan ${PALETTE:+--palette "$PALETTE"} > plan.json
+          python make_film.py out --weekend --plan ${PALETTE:+--palette "$PALETTE"} ${RUN:+--run "$RUN"} > plan.json
           cat plan.json
           python -c "import json;p=json.load(open('plan.json'));[print(f'{k}={v}') for k,v in p.items()]" >> "$GITHUB_OUTPUT"
 
