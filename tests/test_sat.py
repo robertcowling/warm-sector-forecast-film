@@ -71,3 +71,12 @@ def test_no_satellite_is_no_harm():
     assert film.video_frame(0).size == (1080, 1920)
     assert "EUMETSAT" not in film._globe_credit()
     assert not Satellite(f, utc(2026, 12, 17, 6)).frames()
+
+
+def test_clouds_are_from_before_the_film_is_made():
+    """The weekend film made on Thursday starts at Friday midnight: its clouds are still the six hours before it is
+    made, never pictures from the future."""
+    f = FakeFetcher([(RUN, 132, 132)])
+    made = utc(2026, 12, 17, 13, 56)
+    film = Film(load_forecast(f, made, weekend=True), PALETTES["night-teal"], fetch=f, particles=100, made=made)
+    assert film.sat.times[-1] <= made and film.sat.times[0] >= made - __import__("datetime").timedelta(hours=7)

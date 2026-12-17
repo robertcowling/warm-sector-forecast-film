@@ -54,7 +54,7 @@ def main(argv=None):
         film0 = None
         frames = []
         for p in PALETTES.values():
-            film = Film(fc, p, seconds=a.seconds, fetch=fetch, particles=a.particles)
+            film = Film(fc, p, seconds=a.seconds, fetch=fetch, particles=a.particles, made=now)
             k = film.best_frame() if film0 is None else film0.best_frame()
             film0 = film0 or film
             t = time.time()
@@ -73,7 +73,7 @@ def main(argv=None):
     if a.plan:
         print(json.dumps({"now": now.isoformat(), "run": fc.run_time.isoformat(), "palette": palette.name}))
         return 0
-    film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles)
+    film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles, made=now)
     if a.part:
         from film.encode import write_part
         i, n = (int(v) for v in a.part.split("/"))

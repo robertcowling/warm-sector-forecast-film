@@ -70,7 +70,7 @@ def part_of_day(t):
 
 class Film:
     def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3,
-                 satellite=True, marble=True):
+                 satellite=True, marble=True, made=None):
         self.fc, self.p, self.box, self.fps = fc, palette, box, fps
         self.S = int(round(seconds * fps))
         self.n_frames = int(round((seconds + hold) * fps))
@@ -109,7 +109,8 @@ class Film:
         self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.45), mix(sea, cool, 0.65), mix(sea, cool, 0.85), cool], WASH_A))
         self.globe = Globe(palette, box)
         self.marble = marble
-        self.sat = Satellite(self.fetch, fc.start - timedelta(hours=1)) if satellite else None
+        made = made or min(fc.start - timedelta(hours=1), datetime.now(fc.start.tzinfo))   # when the film is made
+        self.sat = Satellite(self.fetch, made) if satellite else None
         self.n_intro = int(round(INTRO * fps))
         self.xf = XF
         self.lead = self.n_intro - XF                     # video frames before map frame 0
