@@ -3,3 +3,4 @@ cache/
 __pycache__/
 .superpowers/
 .pytest_cache/
+cache_probe/
