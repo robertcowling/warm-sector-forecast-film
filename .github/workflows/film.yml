@@ -1,13 +1,14 @@
 name: film
 
-# The Warm Sector forecast film: every other day at 06:30 UTC (after ECMWF's 00Z run is on the bucket), or by hand.
+# The Warm Sector forecast film, "Your weekend forecast" (Friday to Sunday): Thursdays at 12:30 UTC, from that
+# morning's 00Z ECMWF run, ready to post on Friday morning; or by hand.
 # One job plans the film (start time, run, colourway); six free runners each render a sixth of the frames in
 # parallel, every one replaying the particles from the first frame so the sections join seamlessly; a last job
 # joins them, makes the cover and publishes film.mp4, cover.jpg and meta.json as a release. Any failure publishes
 # nothing.
 on:
   schedule:
-    - cron: '30 6 */2 * *'
+    - cron: '30 12 * * 4'
   workflow_dispatch:
     inputs:
       palette:
@@ -43,7 +44,7 @@ jobs:
         env:
           PALETTE: ${{ inputs.palette }}
         run: |
-          python make_film.py out --plan ${PALETTE:+--palette "$PALETTE"} > plan.json
+          python make_film.py out --weekend --plan ${PALETTE:+--palette "$PALETTE"} > plan.json
           cat plan.json
           python -c "import json;p=json.load(open('plan.json'));[print(f'{k}={v}') for k,v in p.items()]" >> "$GITHUB_OUTPUT"
 
@@ -63,7 +64,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: >
-          python -u make_film.py out --part ${{ matrix.part }}/${{ env.PARTS }}
+          python -u make_film.py out --weekend --part ${{ matrix.part }}/${{ env.PARTS }}
           --now "${{ needs.plan.outputs.now }}" --run "${{ needs.plan.outputs.run }}"
           --palette "${{ needs.plan.outputs.palette }}"
       - uses: actions/upload-artifact@v4
@@ -88,7 +89,7 @@ jobs:
           pattern: part-*
           path: parts
       - run: >
-          python -u make_film.py out --finish parts
+          python -u make_film.py out --weekend --finish parts
           --now "${{ needs.plan.outputs.now }}" --run "${{ needs.plan.outputs.run }}"
           --palette "${{ needs.plan.outputs.palette }}"
       - name: Publish

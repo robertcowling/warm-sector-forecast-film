@@ -219,3 +219,15 @@ def test_hourly_tracks_never_jump_between_minima():
     for tr in low_tracks(steps, centres):
         ks = sorted(tr)
         assert all(_km(tr[a], tr[b]) < 160 for a, b in zip(ks, ks[1:]))
+
+
+def test_the_weekend_film_is_titled_so():
+    f = FakeFetcher([(RUN, 132, 132)])
+    film = Film(load_forecast(f, utc(2026, 12, 17, 12, 30), weekend=True), PALETTES["night-teal"], fetch=f,
+                particles=100, satellite=False)
+    assert film.title == "Your weekend forecast"
+    words = {w.slot: w for w in film._words(300)}
+    d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    x0, _, x1, _ = d.textbbox(words["title"].xy, words["title"].text, font=words["title"].font)
+    assert 30 <= x0 and x1 <= 1050                                     # it fits the frame
+    assert [words[f"day{i}"].text.split()[0] for i in (1, 2)] == ["Saturday", "Sunday"]

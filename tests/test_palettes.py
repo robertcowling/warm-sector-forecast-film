@@ -10,12 +10,12 @@ def test_four_palettes_named():
 def test_rotation_never_repeats_on_consecutive_films():
     d = date(2026, 12, 17)
     for k in range(0, 60, 2):
-        assert pick_palette(d + timedelta(days=k)) != pick_palette(d + timedelta(days=k + 2))
+        assert pick_palette(d + timedelta(days=k)) != pick_palette(d + timedelta(days=k + 7))   # weekly films
 
 
 def test_rotation_uses_every_palette():
     d = date(2026, 12, 17)
-    assert {pick_palette(d + timedelta(days=k)).name for k in range(0, 16, 2)} == set(PALETTES)
+    assert {pick_palette(d + timedelta(days=k)).name for k in range(0, 28, 7)} == set(PALETTES)
 
 
 def test_text_and_heavy_ends_readable():

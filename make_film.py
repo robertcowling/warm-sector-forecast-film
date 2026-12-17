@@ -31,6 +31,7 @@ def main(argv=None):
     ap.add_argument("--seconds", type=float, default=18.0)
     ap.add_argument("--particles", type=int, default=9000)
     ap.add_argument("--cache", default="cache")
+    ap.add_argument("--weekend", action="store_true", help="Your weekend forecast: the coming Friday to Sunday")
     ap.add_argument("--plan", action="store_true", help="print the film's start time, run and colourway as JSON")
     ap.add_argument("--now", default="", help="the planned start time (ISO), so every runner makes the same film")
     ap.add_argument("--run", default="", help="the planned ECMWF run (ISO)")
@@ -41,7 +42,7 @@ def main(argv=None):
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(timezone.utc)
     fetch = Fetcher(cache_dir=a.cache or None)
     try:
-        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None)
+        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None, weekend=a.weekend)
     except DataError as e:
         print(f"no film: {e}", file=sys.stderr)
         return 2

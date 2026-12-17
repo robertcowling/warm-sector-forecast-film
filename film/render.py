@@ -77,7 +77,8 @@ class Film:
         self.fetch = fetch or Fetcher(cache_dir="cache")
         self.W, self.H = box.size
         n = len(fc.days)
-        self.title = "The day ahead" if n == 1 else f"The next {WORDS.get(n, str(n))} days"
+        self.title = ("Your weekend forecast" if fc.weekend else
+                      "The day ahead" if n == 1 else f"The next {WORDS.get(n, str(n))} days")
         self.gusts = daily_gusts(fc, box)
         self.lon2, self.lat2 = box.lonlat_grid(2)
         self.times = [s.valid for s in fc.steps]
@@ -117,7 +118,8 @@ class Film:
         self._veil = self._make_veil()
         self._grain = self._make_grain()
         self.f_num = _font(GLOOCK, 60)
-        self.f_kicker, self.f_title = _font(INTER, 28), _font(GLOOCK, 104)
+        self.f_kicker = _font(INTER, 28)
+        self.f_title = self._fit_w(self.title, GLOOCK, 104, 990)          # the frame's width, less a margin
         self.f_credit, self.f_low, self.f_iso = _font(INTER, 20), _font(INTER_B, 28), _font(INTER, 21)
         self.f_lowL = _font(INTER_B, 30)
         self.f_key, self.f_keys = _font(INTER_B, 22), _font(INTER, 18)

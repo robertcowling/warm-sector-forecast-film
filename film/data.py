@@ -249,6 +249,7 @@ class Forecast:
     rain: list                      # [(valid, url of the _rate_val.png, canvas box S/W/N/E)]
     centres: dict = field(default_factory=dict)
     pressure: list = field(default_factory=list)   # [Pressure] hourly: isobars and lows move hour by hour
+    weekend: bool = False                          # Friday to Sunday: "Your weekend forecast"
 
 
 def _ts(s):
@@ -283,9 +284,16 @@ def _cover(wrun, need_from):
     return t
 
 
-def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = None) -> Forecast:
+def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = None, weekend: bool = False) -> Forecast:
     start = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     skip = 1 if _day_end(start, 1) - start < timedelta(hours=6) else 0   # too little of today left: begin tomorrow
+    if weekend:                                   # the coming Friday to Sunday (this one's rest, made at the weekend)
+        today = start.astimezone(LONDON).date()
+        fri = today + timedelta(days=(4 - today.weekday()) % 7) if today.weekday() <= 4 else \
+            today - timedelta(days=today.weekday() - 4)
+        start = max(start, datetime(fri.year, fri.month, fri.day, tzinfo=LONDON).astimezone(timezone.utc))
+        skip = 0
+        days = (fri + timedelta(days=2) - start.astimezone(LONDON).date()).days + 1
     first = _floor3(start)
     em = f.json("ecmwf_meta.json") or {}
     wm = f.json("wind/wind_meta.json") or {}
@@ -347,4 +355,4 @@ def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = N
     label = f"{t0:%H}Z {loc:%A} {loc.day} {loc:%B}"
     london_day0 = start.astimezone(LONDON).date() + timedelta(days=skip)
     return Forecast(label, t0, start, end, [london_day0 + timedelta(days=k) for k in range(days)], steps, rain,
-                    f.json(run["mslp_centres"]) or {}, pressure)
+                    f.json(run["mslp_centres"]) or {}, pressure, weekend)

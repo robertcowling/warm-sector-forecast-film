@@ -52,8 +52,8 @@ ORDER = ["night-blue", "night-plum", "night-teal", "night-rose"]
 
 
 def pick_palette(day: date) -> Palette:
-    """Films go out every other day; consecutive films get consecutive colourways."""
-    return PALETTES[ORDER[(day.toordinal() // 2) % len(ORDER)]]
+    """The film goes out weekly (the weekend forecast); each week gets the next colourway."""
+    return PALETTES[ORDER[(day.toordinal() // 7) % len(ORDER)]]
 
 
 def _lum(c: RGB) -> float:

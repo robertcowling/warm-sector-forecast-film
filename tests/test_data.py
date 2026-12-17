@@ -189,3 +189,19 @@ def test_pressure_is_hourly():
     assert ts[0] <= fc.start and ts[-1] >= fc.end
     assert all(b - a == timedelta(hours=1) for a, b in zip(ts, ts[1:]))
     assert all(b.valid - a.valid == timedelta(hours=3) for a, b in zip(fc.steps, fc.steps[1:]))
+
+
+def test_the_weekend_from_a_thursday():
+    """The weekend film made on Thursday: Friday, Saturday and Sunday, from Friday's first hour (London)."""
+    f = FakeFetcher([(utc(2026, 12, 17, 0), 132, 132)])
+    fc = load_forecast(f, utc(2026, 12, 17, 12, 30), weekend=True)
+    assert fc.days == [date(2026, 12, 18), date(2026, 12, 19), date(2026, 12, 20)]
+    assert fc.start == utc(2026, 12, 18, 0) and fc.end == utc(2026, 12, 21, 0)
+    assert fc.weekend
+
+
+def test_the_weekend_made_on_the_friday_starts_from_now():
+    f = FakeFetcher([(utc(2026, 12, 18, 0), 132, 132)])
+    fc = load_forecast(f, utc(2026, 12, 18, 7, 20), weekend=True)
+    assert fc.days[0] == date(2026, 12, 18) and fc.days[-1] == date(2026, 12, 20)
+    assert fc.start == utc(2026, 12, 18, 8)
