@@ -162,3 +162,21 @@ def test_a_pinned_run_is_used_even_when_a_newer_one_arrives():
     now = utc(2026, 12, 17, 9, 20)
     assert load_forecast(f, now).run_time == new
     assert load_forecast(f, now, run_time=old).run_time == old
+
+
+def test_ease_glides_through_the_steps():
+    """Fields are blended with a curve through the steps (Catmull-Rom), so their pace never jolts at a step."""
+    from datetime import timedelta
+    from film.data import ease
+    from tests.fake_bucket import utc
+    t0 = utc(2026, 12, 17, 0)
+    times = [t0 + timedelta(hours=3 * i) for i in range(8)]
+    vals = [(i * 3.0) ** 2 / 10 for i in range(8)]                    # a field speeding up
+    f = lambda t: sum(w * vals[i] for i, w in ease(times, t))
+    ts = [t0 + timedelta(minutes=10 * m) for m in range(6 * 3, 6 * 18)]
+    y = [f(t) for t in ts]
+    d1 = [b - a for a, b in zip(y, y[1:])]
+    d2 = [abs(b - a) for a, b in zip(d1, d1[1:])]
+    assert max(d2) < 0.05 * max(abs(d) for d in d1)                   # linear blending jolts here (about 0.3)
+    for i, t in enumerate(times):
+        assert abs(f(t) - vals[i]) < 1e-9                              # and it still passes through every step

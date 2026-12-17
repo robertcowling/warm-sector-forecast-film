@@ -199,6 +199,22 @@ def bracket(times, t):
     return len(times) - 1, len(times) - 1, 0.0
 
 
+def ease(times, t):
+    """[(index, weight)]: t's blend of the steps around it on a Catmull-Rom curve through all of them, so a field
+    passes through every step and its pace changes smoothly (a straight blend jolts at each step)."""
+    i0, i1, a = bracket(times, t)
+    if i0 == i1:
+        return [(i0, 1.0)]
+    n = len(times)
+    a2, a3 = a * a, a * a * a
+    ws = {}
+    for i, w in ((i0 - 1, (-a + 2 * a2 - a3) / 2), (i0, (2 - 5 * a2 + 3 * a3) / 2),
+                 (i1, (a + 4 * a2 - 3 * a3) / 2), (i1 + 1, (-a2 + a3) / 2)):
+        j = min(max(i, 0), n - 1)
+        ws[j] = ws.get(j, 0.0) + w
+    return list(ws.items())
+
+
 # ── the forecast ─────────────────────────────────────────────────────────────────────────────────────
 
 @dataclass

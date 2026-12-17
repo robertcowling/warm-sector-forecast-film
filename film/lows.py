@@ -2,6 +2,8 @@
 
 import math
 
+import numpy as np
+
 
 def _km(a, b):
     return math.hypot((a["lon"] - b["lon"]) * 111 * math.cos(math.radians((a["lat"] + b["lat"]) / 2)),
@@ -47,3 +49,63 @@ def low_tracks(steps, centres, region=(43.0, 66.0, -16.0, 10.0), keep=3, deep=10
     tracks = [t for t in tracks if len(t) >= 4]
     tracks.sort(key=lambda t: min(c["hPa"] for c in t.values()))
     return sorted(tracks[:keep], key=lambda t: min(t))
+
+
+SNAP_KM = 50          # how far smoothing may pull the drawn low off the model's centre (ECMWF grid ~ 10 km)
+
+
+class LowPath:
+    """A low's track as one smooth curve (Warm Sector's storm-map method, studio/six_panel smooth_track): a
+    smoothing spline in km through its centres, as smooth as it can be while staying within SNAP_KM of every one,
+    so the low glides at a steady pace instead of hopping step to step. Pressure on its own smooth curve."""
+
+    def __init__(self, track, times):
+        from scipy.interpolate import CubicSpline, make_smoothing_spline
+        idx = sorted(track)
+        self.t0 = times[idx[0]]
+        self.first, self.last = times[idx[0]], times[idx[-1]]
+        h = np.array([(times[i] - self.t0).total_seconds() / 3600 for i in idx])
+        lat0 = float(np.mean([track[i]["lat"] for i in idx]))
+        self.kx = 111.32 * math.cos(math.radians(lat0))
+        x = np.array([track[i]["lon"] * self.kx for i in idx])
+        y = np.array([track[i]["lat"] * 111.32 for i in idx])
+        p = np.array([track[i]["hPa"] for i in idx])
+        if len(idx) < 5:
+            k = "natural"
+            self.cx, self.cy, self.cp = (CubicSpline(h, v, bc_type=k) if len(idx) > 2 else
+                                         (lambda q, v=v: np.interp(q, h, v)) for v in (x, y, p))
+            return
+
+        def fit(lam):
+            cx, cy = make_smoothing_spline(h, x, lam=lam), make_smoothing_spline(h, y, lam=lam)
+            return cx, cy, float(np.max(np.hypot(cx(h) - x, cy(h) - y)))
+
+        lo, hi = -2.0, 8.0                                  # log10 lam: the smoothest line within SNAP_KM
+        best = fit(10 ** lo)
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            f = fit(10 ** mid)
+            if f[2] <= SNAP_KM:
+                best, lo = f, mid
+            else:
+                hi = mid
+        self.cx, self.cy, _ = best
+        self.cp = make_smoothing_spline(h, p, lam=10 ** min(lo, 3.0))
+
+    def _h(self, t):
+        return (t - self.t0).total_seconds() / 3600
+
+    def at(self, t):
+        """(lon, lat, hPa) at time t, or None outside the track."""
+        if not (self.first <= t <= self.last):
+            return None
+        h = self._h(t)
+        return float(self.cx(h)) / self.kx, float(self.cy(h)) / 111.32, float(self.cp(h))
+
+    def line(self, t, every_h=0.5):
+        """[(lon, lat)] along the curve from its start to t."""
+        h1 = self._h(min(t, self.last))
+        if h1 <= 0:
+            return []
+        hs = np.append(np.arange(0.0, h1, every_h), h1)
+        return list(zip((self.cx(hs) / self.kx).tolist(), (self.cy(hs) / 111.32).tolist()))

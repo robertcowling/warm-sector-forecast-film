@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import numpy as np
 import pytest
+from PIL import Image, ImageDraw
 
 from film.data import load_forecast
 from film.palettes import PALETTES
@@ -31,7 +32,7 @@ def test_clock_is_even(film3):
 
 def test_words_inside_safe_areas(film3):
     for k in (0, 150, 300, 450, 599):
-        for x0, y0, x1, y1 in film3.text_boxes(k):
+        for x0, y0, x1, y1 in film3.text_boxes(k, key=False):           # the key lives at the foot by choice
             assert 220 <= y0 and y1 <= 1540, (k, (x0, y0, x1, y1))
             assert not (x1 > 940 and y1 > 1000), (k, (x0, y0, x1, y1))
 
@@ -72,7 +73,7 @@ def test_isobars_are_labelled_with_their_pressure():
     labels = film.isobar_labels(film.time_at(100))
     assert len(labels) >= 4
     land = film.box.land_mask()
-    for x, y, text in labels:
+    for x, y, text, _a in labels:
         assert int(text) % 4 == 0
         assert y > 560 and not land[int(y), int(x)]
 
@@ -145,3 +146,49 @@ def test_a_section_starts_exactly_where_the_long_render_is():
         a.particle_layer(k)
     b = Film(fc, PALETTES["night-teal"], fetch=f, particles=400)
     assert np.array_equal(np.asarray(a.frame(15)), np.asarray(b.frame(15)))
+
+
+def test_lows_glide():
+    """A low whose model centres zigzag step to step moves along one smooth curve, close to the centres."""
+    from film.lows import LowPath
+    times = [RUN + timedelta(hours=3 * i) for i in range(12)]
+    raw = {i: {"lon": -20 + 1.5 * i, "lat": 55 + (0.35 if i % 2 else -0.35), "hPa": 980 - i} for i in range(12)}
+    path = LowPath(raw, times)
+    pts = [path.at(RUN + timedelta(minutes=10 * m)) for m in range(0, 6 * 33)]
+    xs, ys = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
+    assert np.abs(np.diff(ys, 2)).max() < 0.004                        # no kinks: the zigzag is gone
+    assert np.abs(np.diff(xs, 2)).max() < 0.004
+    for i, c in raw.items():
+        lon, lat, _ = path.at(times[i])
+        assert abs(lat - c["lat"]) < 0.6 and abs(lon - c["lon"]) < 0.6  # still the model's low (within ~60 km)
+
+
+def test_isobar_labels_never_pop():
+    """A label fades in and out; one never appears or vanishes at full strength."""
+    times = [RUN + timedelta(hours=h) for h in range(1, 133)]
+    lat = np.linspace(65.0, 40.0, 26)[:, None] * np.ones((1, 41))
+    lon = np.ones((26, 1)) * np.linspace(-20.0, 20.0, 41)[None, :]
+    fields = {t: {"mslp": 1040.0 - 1.2 * lat + 0.15 * lon * np.sin(i / 9) + 0.12 * i}
+              for i, t in enumerate(times)}
+    f = FakeFetcher([(RUN, 132, 90)], fields)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=100)
+    prev, seen = film.isobar_labels(film.time_at(0)), 0
+    for k in range(2, 540, 2):
+        cur = film.isobar_labels(film.time_at(k))
+        seen += len(cur)
+        for x, y, text, a in cur:
+            near = [q for q in prev if q[0] == x and q[2] == text and abs(q[1] - y) < 25]
+            if not near:
+                assert a < 0.35, (k, x, y, text, a)
+        prev = cur
+    assert seen > 200
+
+
+def test_key_sits_at_the_foot(film3):
+    """The key along the very bottom, clear of the UK (Rob: it may sit under Instagram's caption)."""
+    words = [w for w in film3._words(300) if w.slot.startswith("key")]
+    assert {w.text for w in words} >= {"Rain", "Wind"}
+    d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    for w in words:
+        x0, y0, x1, y1 = d.textbbox(w.xy, w.text, font=w.font)
+        assert 1760 <= y0 and y1 <= 1900 and 40 <= x0 and x1 <= 1040

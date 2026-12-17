@@ -16,10 +16,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from scipy.ndimage import map_coordinates
 
-from .data import LONDON, Fetcher, bracket, decode_val, sample, smooth
+from .data import LONDON, Fetcher, bracket, decode_val, ease, sample, smooth
 from .geo import FILM_BOX, merc
 from .gust import daily_gusts
-from .lows import low_tracks
+from .lows import LowPath, low_tracks
 from .particles import Flow, soft_blur, wind_px
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,13 +32,15 @@ WARM_UP = 60
 
 # rain, mm/h: where each of the palette's five colours sits, and how opaque the wash is
 RAIN_MM = [0.1, 0.4, 1.2, 3.0, 8.0]
-RAIN_A_MM, RAIN_A = [0.05, 0.3, 1.0, 3.0, 8.0], [0.0, 0.45, 0.66, 0.80, 0.90]
+RAIN_A_MM, RAIN_A = [0.02, 0.4, 1.2, 3.0, 8.0], [0.0, 0.40, 0.64, 0.80, 0.90]
 
 # where the words sit (top band and foot), all inside Instagram's safe areas
 X0, MAX_W = 60, 860
 Y_KICKER, Y_TITLE, Y_DAYS, Y_LINE, Y_NUM = 232, 256, 384, 436, 452
 LINE_W = 960                            # the timeline's length, shared equally by the days
 VEIL_TOP = (420, 560)
+KEY_Y, KEY_W, KEY_GAP = 1832, 320, 100    # the key along the foot (under Instagram's caption, by Rob's choice)
+COAST_LIFT = 0.22                       # how much the land is lifted above the wash and rain
 WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.14, 0.24, 0.34, 0.44]
 ISOBAR_ALPHA, COUNTY_ALPHA = 0.8, 0.55
 LABEL_X = (110, 520, 900)               # the columns where isobars carry their value
@@ -79,6 +81,7 @@ class Film:
                      for s in fc.steps]
         self.mslp = [sample(s.mslp, s.mslp_spec, self.lon2, self.lat2).astype(np.float32) for s in fc.steps]
         self.tracks = low_tracks(fc.steps, fc.centres)
+        self.paths = [LowPath(tr, self.times) for tr in self.tracks if len(tr) >= 2]
         self.rain_times = [r[0] for r in fc.rain]
         self._rain_cache, self._rain_coords = {}, {}
         self.n_particles, self.seed = particles, seed
@@ -105,6 +108,7 @@ class Film:
         self.f_kicker, self.f_title = _font(INTER, 28), _font(GLOOCK, 104)
         self.f_credit, self.f_low, self.f_iso = _font(INTER, 20), _font(INTER_B, 28), _font(INTER, 21)
         self.f_lowL = _font(INTER_B, 30)
+        self.f_key, self.f_keys = _font(INTER_B, 22), _font(INTER, 18)
 
     # ── time ──────────────────────────────────────────────────────────────────────────────────────
     def time_at(self, k):
@@ -131,11 +135,24 @@ class Film:
         return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).convert("RGBA")
 
     def _make_coast(self):
-        a = (self.box.coast_mask() * 0.85 * 255).astype(np.uint8)
-        layer = np.zeros((self.H, self.W, 4), np.uint8)
-        layer[..., :3] = self.p.coast
-        layer[..., 3] = a
-        return Image.fromarray(layer)
+        """The coast, bright and a touch bold with a soft glow, over a faint lift of the land, so the UK stands
+        clear of the weather laid over it."""
+        c = Image.fromarray((self.box.coverage() * 255).astype(np.uint8))
+        edge = (np.asarray(c.filter(ImageFilter.MaxFilter(5)), np.float32)
+                - np.asarray(c.filter(ImageFilter.MinFilter(3)), np.float32)) / 255.0
+        bright = tuple(int(v * 0.55 + 255 * 0.45) for v in self.p.coast)
+        line = np.zeros((self.H, self.W, 4), np.uint8)
+        line[..., :3] = bright
+        line[..., 3] = (np.clip(edge, 0, 1) * 255).astype(np.uint8)
+        glow = np.asarray(soft_blur(Image.fromarray(line), 6)).copy()
+        glow[..., 3] = (glow[..., 3] * 0.55).astype(np.uint8)
+        lift = np.zeros((self.H, self.W, 4), np.uint8)
+        lift[..., :3] = tuple(int(v * 0.6 + 255 * 0.4) for v in self.p.land)
+        lift[..., 3] = (self.box.coverage() * COAST_LIFT * 255).astype(np.uint8)
+        out = Image.fromarray(lift)
+        out.alpha_composite(Image.fromarray(glow))
+        out.alpha_composite(Image.fromarray(line))
+        return out
 
     def _make_veil(self):
         y = np.arange(self.H, dtype=np.float32)
@@ -184,11 +201,15 @@ class Film:
     def rain_at(self, t):
         if not self.rain_times:
             return None
-        i0, i1, a = bracket(self.rain_times, t)
-        f0, f1 = self._rain_field(i0), self._rain_field(i1)
-        if f0 is None or f1 is None:
-            return f0 if f1 is None else f1
-        return f0 * (1 - a) + f1 * a
+        ws = ease(self.rain_times, t)
+        fields = [(self._rain_field(i), w) for i, w in ws]
+        if any(f is None for f, _ in fields):                 # a missing frame: the plain blend of what there is
+            i0, i1, a = bracket(self.rain_times, t)
+            f0, f1 = self._rain_field(i0), self._rain_field(i1)
+            if f0 is None or f1 is None:
+                return f0 if f1 is None else f1
+            return f0 * (1 - a) + f1 * a
+        return np.maximum(sum(f * w for f, w in fields), 0.0)
 
     def rain_layer(self, t):
         rate = self.rain_at(t)
@@ -199,14 +220,13 @@ class Film:
                 out[..., i] = np.interp(rate, RAIN_MM, [c[i] for c in self.p.rain])
             out[..., 3] = np.interp(rate, RAIN_A_MM, RAIN_A) * 255
         img = Image.fromarray(out).resize((self.W, self.H), Image.BILINEAR)
-        return soft_blur(img, 2.5)
+        return soft_blur(img, 4)
 
     # ── isobars ───────────────────────────────────────────────────────────────────────────────────
     def _pressure(self, t):
         """hPa at full resolution, eased between the 3-hourly steps; kept for the frame being drawn."""
         if getattr(self, "_p_t", None) != t:
-            i0, i1, a = bracket(self.times, t)
-            p2 = np.nan_to_num(self.mslp[i0] * (1 - a) + self.mslp[i1] * a, nan=1013.0).astype(np.float32)
+            p2 = np.nan_to_num(sum(w * self.mslp[i] for i, w in ease(self.times, t)), nan=1013.0).astype(np.float32)
             self._p = np.asarray(Image.fromarray(p2).resize((self.W, self.H), Image.BICUBIC), np.float32)
             self._p_t = t
         return self._p
@@ -222,19 +242,24 @@ class Film:
         return Image.fromarray(layer)
 
     def isobar_labels(self, t):
-        """[(x, y, "1004")]: where each isobar crosses a few fixed columns, over the sea and below the words, so the
-        numbers slide smoothly up and down with the pattern instead of jumping about."""
+        """[(x, y, "1004", alpha)]: where each isobar crosses a few fixed columns, so the numbers slide up and down
+        with the pattern. A label fades as it nears land, the words, the foot or a neighbour, so none ever pops."""
         p = self._pressure(t)
-        land = self.box.land_mask()
+        if getattr(self, "_sea_dist", None) is None:                # px from the nearest land, for a soft fade
+            from scipy.ndimage import distance_transform_edt
+            self._sea_dist = distance_transform_edt(self.box.coverage() < 0.05)
         out = []
+        y0, y1 = VEIL_TOP[1] + 20, KEY_Y - 90                       # below the words, above the key
         for x in LABEL_X:
-            col = p[:, x]
-            lev = np.floor(col / 4.0)
-            last = -999
-            for y in range(VEIL_TOP[1] + 20, self.H - 30):
-                if lev[y] != lev[y - 1] and y - last > 70 and not land[y - 12:y + 13, x - 30:x + 31].any():
-                    out.append((x, y, f"{int(max(lev[y], lev[y - 1]) * 4)}"))
-                    last = y
+            col = p[:, x] / 4.0
+            lev = np.floor(col)
+            ys = [y for y in range(y0 - 60, y1 + 60) if 0 < y < self.H and lev[y] != lev[y - 1]]
+            for n, y in enumerate(ys):
+                gap = min([abs(y - q) for q in ys[:n] + ys[n + 1:]] or [999])
+                a = (smooth((gap - 45) / 35) * smooth((self._sea_dist[y, x] - 30) / 40)
+                     * smooth((y - y0) / 60) * smooth((y1 - y) / 60))
+                if a > 0.01:
+                    out.append((x, y, f"{int(max(lev[y], lev[y - 1]) * 4)}", a))
         return out
 
     def county_layer(self):
@@ -270,9 +295,9 @@ class Film:
 
     # ── particles ─────────────────────────────────────────────────────────────────────────────────
     def _wind_at(self, t):
-        i0, i1, a = bracket(self.times, t)
-        u = np.nan_to_num(self.wind[i0][0] * (1 - a) + self.wind[i1][0] * a)
-        v = np.nan_to_num(self.wind[i0][1] * (1 - a) + self.wind[i1][1] * a)
+        ws = ease(self.times, t)
+        u = np.nan_to_num(sum(w * self.wind[i][0] for i, w in ws))
+        v = np.nan_to_num(sum(w * self.wind[i][1] for i, w in ws))
         return u, v
 
     def particle_layer(self, k):
@@ -293,48 +318,41 @@ class Film:
     def label_layer(self, t):
         layer = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
-        for x, y, text in self.isobar_labels(t):
+        for x, y, text, a in self.isobar_labels(t):
             k = y / self.H
             sea = tuple(int(self.p.sea_top[i] * (1 - k) + self.p.sea_bottom[i] * k) for i in range(3))
-            d.text((x, y), text, font=self.f_iso, fill=tuple(self.p.ink) + (190,), anchor="mm",
-                   stroke_width=5, stroke_fill=sea + (255,))
+            d.text((x, y), text, font=self.f_iso, fill=tuple(self.p.ink) + (int(190 * a),), anchor="mm",
+                   stroke_width=5, stroke_fill=sea + (int(255 * a),))
         return layer
 
     # ── lows ──────────────────────────────────────────────────────────────────────────────────────
     def lows_layer(self, t):
-        """Each low as Flood Forecast draws it: its track so far, a ringed L and its pressure."""
+        """Each low as Flood Forecast draws it, on its smooth path: the track so far, a ringed L and its pressure."""
         layer = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         rose = tuple(self.p.wind[4])
-        for tr in self.tracks:
-            idx = sorted(tr)
-            ta, tb = self.times[idx[0]], self.times[idx[-1]]
-            if not (ta <= t <= tb):
+        dark = sum(self.p.sea_top) < sum(self.p.ink)
+        for path in self.paths:
+            here = path.at(t)
+            if here is None:
                 continue
-            i0, i1, a = bracket(self.times, t)
-            c0, c1 = tr.get(i0), tr.get(i1)
-            if c0 is None or c1 is None:
-                c0 = c1 = c0 or c1
-                if c0 is None:
-                    continue
-            lon, lat = c0["lon"] * (1 - a) + c1["lon"] * a, c0["lat"] * (1 - a) + c1["lat"] * a
-            hpa = c0["hPa"] * (1 - a) + c1["hPa"] * a
-            fade = smooth((t - ta) / timedelta(hours=4)) * smooth((tb - t) / timedelta(hours=4))
+            lon, lat, hpa = here
+            fade = smooth((t - path.first) / timedelta(hours=4)) * smooth((path.last - t) / timedelta(hours=4))
             if fade <= 0.01:
                 continue
-            path = [tuple(float(v) for v in self.box.xy(tr[i]["lon"], tr[i]["lat"])) for i in idx if i <= i0]
+            pts = [tuple(float(v) for v in self.box.xy(a, b)) for a, b in path.line(t)]
+            if len(pts) > 1:
+                d.line(pts, fill=rose + (int(170 * fade),), width=4, joint="curve")
             x, y = (float(v) for v in self.box.xy(lon, lat))
-            path.append((x, y))
-            if len(path) > 1:
-                d.line(path, fill=rose + (int(170 * fade),), width=4, joint="curve")
-            if not (30 < x < self.W - 30 and VEIL_TOP[1] < y < 1700):
+            edge = smooth((x - 30) / 60) * smooth((self.W - 30 - x) / 60) * smooth((y - VEIL_TOP[1]) / 60) * smooth((1700 - y) / 60)
+            f = fade * edge
+            if f <= 0.01:
                 continue
-            dark = sum(self.p.sea_top) < sum(self.p.ink)
-            light = (tuple(self.p.sea_top) if dark else tuple(int(c * 0.3 + 255 * 0.7) for c in self.p.sea_top)) + (int(235 * fade),)
-            d.ellipse([x - 38, y - 38, x + 38, y + 38], outline=rose + (int(90 * fade),), width=2)
-            d.ellipse([x - 24, y - 24, x + 24, y + 24], fill=light, outline=rose + (int(255 * fade),), width=4)
-            d.text((x, y + 1), "L", font=self.f_lowL, fill=rose + (int(255 * fade),), anchor="mm")
-            d.text((x, y + 44), f"{hpa:.0f} hPa", font=self.f_low, fill=tuple(self.p.ink) + (int(255 * fade),),
+            light = (tuple(self.p.sea_top) if dark else tuple(int(c * 0.3 + 255 * 0.7) for c in self.p.sea_top)) + (int(235 * f),)
+            d.ellipse([x - 38, y - 38, x + 38, y + 38], outline=rose + (int(90 * f),), width=2)
+            d.ellipse([x - 24, y - 24, x + 24, y + 24], fill=light, outline=rose + (int(255 * f),), width=4)
+            d.text((x, y + 1), "L", font=self.f_lowL, fill=rose + (int(255 * f),), anchor="mm")
+            d.text((x, y + 44), f"{hpa:.0f} hPa", font=self.f_low, fill=tuple(self.p.ink) + (int(255 * f),),
                    anchor="mt", stroke_width=4, stroke_fill=light)
         return layer
 
@@ -376,6 +394,13 @@ class Film:
         x = (self.W - w) / 2
         out.append(Word((x, Y_NUM), num, self.f_num, ink, ga, "num"))
         out.append(Word((x + self.f_num.getlength(num) + 20, Y_NUM + 32), what, fw, muted, ga, "what"))
+        # the key, low down and just clear of Instagram's caption: a bar each for rain and wind, ends named
+        kx0 = (self.W - 2 * KEY_W - KEY_GAP) / 2
+        for n, (name, lo, hi) in enumerate((("Rain", "light", "heavy"), ("Wind", "calm", "gale"))):
+            bx = kx0 + n * (KEY_W + KEY_GAP)
+            out.append(Word((bx, KEY_Y - 34), name, self.f_key, ink, 1, f"key{n}"))
+            out.append(Word((bx, KEY_Y + 16), lo, self.f_keys, muted, 1, f"key{n}lo"))
+            out.append(Word((bx + KEY_W - self.f_keys.getlength(hi), KEY_Y + 16), hi, self.f_keys, muted, 1, f"key{n}hi"))
         return [w for w in out if w.text]
 
     def _fit_w(self, text, path, size, width):
@@ -397,12 +422,53 @@ class Film:
         frac = (loc.hour * 3600 + loc.minute * 60 + loc.second) / 86400
         return X0 + self.slot_w * (i + frac)
 
-    def text_boxes(self, k):
+    def text_boxes(self, k, key=True):
         d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-        return [tuple(int(v) for v in d.textbbox(w.xy, w.text, font=w.font)) for w in self._words(k) if w.alpha > 0]
+        return [tuple(int(v) for v in d.textbbox(w.xy, w.text, font=w.font)) for w in self._words(k)
+                if w.alpha > 0 and (key or not w.slot.startswith("key"))]
+
+    def _key(self, img):
+        """The key's bars: rain as its own colour ramp, wind as the silver wash with streaks lengthening along it."""
+        if getattr(self, "_key_img", None) is None:
+            layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            kx0 = (self.W - 2 * KEY_W - KEY_GAP) / 2
+            H = 10
+            t = np.linspace(0, 1, KEY_W)
+            bars = np.zeros((H, KEY_W, 4), np.float32)
+            mm = 0.1 * (80 ** t)                                         # light to heavy, on a log scale
+            for i in range(3):
+                bars[..., i] = np.interp(mm, RAIN_MM, [c[i] for c in self.p.rain])
+            bars[..., 3] = 255
+            rain = Image.fromarray(bars.astype(np.uint8))
+            mph = np.interp(t, [0, 1], [WASH_MPH[0], WASH_MPH[-1]])
+            wb = np.zeros((H, KEY_W, 4), np.float32)
+            for i in range(3):
+                wb[..., i] = np.interp(mph, WASH_MPH, [c[i] for _, c, _ in self.wash])
+            wb[..., 3] = 255
+            wind = Image.fromarray(wb.astype(np.uint8))
+            wd = ImageDraw.Draw(wind)
+            for x in range(6, KEY_W - 6, 14):                            # streaks, longer as the wind rises
+                ln = 2 + 10 * x / KEY_W
+                wd.line([(x, H / 2), (x + ln, H / 2)], fill=tuple(self.p.wind[0]) + (int(120 + 120 * x / KEY_W),), width=1)
+            mask = Image.new("L", (KEY_W, H), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, KEY_W - 1, H - 1], H // 2, fill=255)
+            back = Image.new("L", img.size, 0)                           # a soft dusk behind the whole key
+            ImageDraw.Draw(back).rounded_rectangle([kx0 - 40, KEY_Y - 52, kx0 + 2 * KEY_W + KEY_GAP + 40,
+                                                    KEY_Y + 46], 40, fill=170)
+            back = back.filter(ImageFilter.GaussianBlur(18))
+            dusk = Image.new("RGBA", img.size, tuple(self.p.sea_bottom) + (255,))
+            dusk.putalpha(back)
+            layer.alpha_composite(dusk)
+            for n, bar in enumerate((rain, wind)):
+                bx = int(kx0 + n * (KEY_W + KEY_GAP))
+                bar.putalpha(mask)
+                layer.alpha_composite(bar, (bx, KEY_Y))
+            self._key_img = layer
+        img.alpha_composite(self._key_img)
 
     def _marks(self, k, img):
-        """The timeline: a hairline across the days, ticks between them, filled up to a dot at now."""
+        """The timeline: a hairline across the days, ticks between them, filled up to a dot at now; and the key."""
+        self._key(img)
         d = ImageDraw.Draw(img)
         ink = tuple(self.p.ink)
         y = Y_LINE
