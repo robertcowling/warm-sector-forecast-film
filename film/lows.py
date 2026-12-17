@@ -29,8 +29,11 @@ def _clean_track(track, max_off_km=220):
     return pts
 
 
-def low_tracks(steps, centres, region=(43.0, 66.0, -16.0, 10.0), keep=3, deep=1000):
-    """[{step index: centre}] for the `keep` deepest tracks that span at least four steps and reach `deep` hPa."""
+def low_tracks(steps, centres, region=(43.0, 66.0, -16.0, 10.0), keep=3, deep=1000, min_hours=12):
+    """[{step index: centre}] for the `keep` deepest tracks that last at least `min_hours` and reach `deep` hPa."""
+    gap = (steps[1].valid - steps[0].valid).total_seconds() / 3600 if len(steps) > 1 else 3.0
+    need = max(4, int(round(min_hours / gap)))
+    reach = 520 if gap >= 3 else 150                       # how far a low may move in a step (real lows: <100 km/h)
     S, N, Wl, E = region
     tracks = []
     for i, s in enumerate(steps):
@@ -41,16 +44,17 @@ def low_tracks(steps, centres, region=(43.0, 66.0, -16.0, 10.0), keep=3, deep=10
             if not prev:
                 continue
             near = min((c for c in lows if id(c) not in used), key=lambda c: _km(c, prev), default=None)
-            if near and _km(near, prev) < 520:
+            if near and _km(near, prev) < reach:
                 tr[i] = near
                 used.add(id(near))
         tracks += [{i: c} for c in lows if id(c) not in used]
-    tracks = [_clean_track(t) for t in tracks if len(t) >= 4 and min(c["hPa"] for c in t.values()) <= deep]
-    tracks = [t for t in tracks if len(t) >= 4]
+    tracks = [_clean_track(t) for t in tracks if len(t) >= need and min(c["hPa"] for c in t.values()) <= deep]
+    tracks = [t for t in tracks if len(t) >= need]
     tracks.sort(key=lambda t: min(c["hPa"] for c in t.values()))
     return sorted(tracks[:keep], key=lambda t: min(t))
 
 
+OUTLIER_LAM, OUTLIER_KM = 3e3, 90   # the heavy smoothing an hour-to-hour hop is judged against, and how far off it may be
 SNAP_KM = 50          # how far smoothing may pull the drawn low off the model's centre (ECMWF grid ~ 10 km)
 
 
@@ -75,6 +79,19 @@ class LowPath:
             self.cx, self.cy, self.cp = (CubicSpline(h, v, bc_type=k) if len(idx) > 2 else
                                          (lambda q, v=v: np.interp(q, h, v)) for v in (x, y, p))
             return
+
+        # hourly centres can hop to a second minimum for a few hours: drop centres far off a heavily smoothed
+        # path (two passes), so the line follows the low itself
+        keep = np.ones(len(h), bool)
+        for _ in range(2):
+            rx = make_smoothing_spline(h[keep], x[keep], lam=OUTLIER_LAM)
+            ry = make_smoothing_spline(h[keep], y[keep], lam=OUTLIER_LAM)
+            off = np.hypot(rx(h) - x, ry(h) - y)
+            keep = off <= max(OUTLIER_KM, float(np.median(off[keep])) * 3)
+            if keep.sum() < 5:
+                keep[:] = True
+                break
+        h, x, y, p = h[keep], x[keep], y[keep], p[keep]
 
         def fit(lam):
             cx, cy = make_smoothing_spline(h, x, lam=lam), make_smoothing_spline(h, y, lam=lam)

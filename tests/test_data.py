@@ -180,3 +180,12 @@ def test_ease_glides_through_the_steps():
     assert max(d2) < 0.05 * max(abs(d) for d in d1)                   # linear blending jolts here (about 0.3)
     for i, t in enumerate(times):
         assert abs(f(t) - vals[i]) < 1e-9                              # and it still passes through every step
+
+
+def test_pressure_is_hourly():
+    """Pressure (and so the isobars and lows) comes hourly, as the bucket has it; wind stays 3-hourly."""
+    fc = load_forecast(FakeFetcher([(utc(2026, 12, 17, 0), 132, 132)]), utc(2026, 12, 17, 9, 20))
+    ts = [p.valid for p in fc.pressure]
+    assert ts[0] <= fc.start and ts[-1] >= fc.end
+    assert all(b - a == timedelta(hours=1) for a, b in zip(ts, ts[1:]))
+    assert all(b.valid - a.valid == timedelta(hours=3) for a, b in zip(fc.steps, fc.steps[1:]))

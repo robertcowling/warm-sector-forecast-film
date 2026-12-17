@@ -85,8 +85,8 @@ def main(argv=None):
         return finish(film, a.out, parts, audio=a.audio or None)
     if a.stills:
         for s in a.stills.split(","):
-            k = min(film.n_frames - 1, int(round(float(s) * film.fps)))
-            film.frame(k).save(os.path.join(a.out, f"still-{palette.name}-{s}s.jpg"), quality=92)
+            k = min(film.n_video - 1, int(round(float(s) * film.fps)))
+            film.video_frame(k).save(os.path.join(a.out, f"still-{palette.name}-{s}s.jpg"), quality=92)
         return 0
     from film.encode import write_outputs
     return write_outputs(film, a.out, audio=a.audio or None)

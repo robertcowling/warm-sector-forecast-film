@@ -65,7 +65,7 @@ class FakeFetcher:
                 steps.append({"offset": off(h), "offset_hours": h, "mslp": {"grid": g},
                               "rainfall_rate": {"norm": r.replace("_rate_val.png", "_rate_norm.png")}})
             self.files[f"ecmwf/{ts}/centres.json"] = {off(h): [{"type": "L", "lat": 58.0, "lon": -20.0 + h * 0.1,
-                                                                "hPa": 980.0}] for h in range(3, 133, 3)}
+                                                                "hPa": 980.0}] for h in range(1, 133)}
             em["runs"].append({"run_ts": ts, "mslp_grid": MSLP_SPEC, "mslp_centres": f"ecmwf/{ts}/centres.json",
                                "canvas": CANVAS, "steps": steps})
             wsteps = []

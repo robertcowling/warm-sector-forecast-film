@@ -231,6 +231,14 @@ class Step:
 
 
 @dataclass
+class Pressure:
+    valid: datetime
+    offset: str
+    mslp: np.ndarray
+    mslp_spec: dict
+
+
+@dataclass
 class Forecast:
     run_label: str
     run_time: datetime
@@ -240,6 +248,7 @@ class Forecast:
     steps: list
     rain: list                      # [(valid, url of the _rate_val.png, canvas box S/W/N/E)]
     centres: dict = field(default_factory=dict)
+    pressure: list = field(default_factory=list)   # [Pressure] hourly: isobars and lows move hour by hour
 
 
 def _ts(s):
@@ -316,6 +325,14 @@ def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = N
                           decode_gust(gb), wrun["wind_grid"]))
         t += timedelta(hours=3)
 
+    pressure = []
+    for valid in sorted(msteps):
+        if first - timedelta(hours=3) <= valid <= _ceil3(end) + timedelta(hours=3):
+            ms = msteps[valid]
+            mb = (ms.get("mslp") or {}).get("grid") and f.bytes(ms["mslp"]["grid"])
+            if mb:
+                pressure.append(Pressure(valid, ms["offset"], decode_mslp(mb), run["mslp_grid"]))
+
     c = run.get("canvas") or {}
     canvas = dict(S=float(c.get("lat_min", 43.0)), W=float(c.get("lon_min", -26.0)),
                   N=float(c.get("lat_max", 63.0)), E=float(c.get("lon_max", 17.0)))
@@ -330,4 +347,4 @@ def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = N
     label = f"{t0:%H}Z {loc:%A} {loc.day} {loc:%B}"
     london_day0 = start.astimezone(LONDON).date() + timedelta(days=skip)
     return Forecast(label, t0, start, end, [london_day0 + timedelta(days=k) for k in range(days)], steps, rain,
-                    f.json(run["mslp_centres"]) or {})
+                    f.json(run["mslp_centres"]) or {}, pressure)

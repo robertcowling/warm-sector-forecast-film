@@ -95,7 +95,7 @@ def facts(film):
     for tr in film.tracks:
         for i, c in tr.items():
             if low is None or c["hPa"] < low["hPa"]:
-                when = film.times[i].astimezone(LONDON)
+                when = film.p_times[i].astimezone(LONDON)
                 low = {"hPa": int(round(c["hPa"])), "when": f"{when:%A} {when:%H}:00", "lat": c["lat"], "lon": c["lon"]}
     return {
         "made": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
@@ -105,20 +105,20 @@ def facts(film):
         "days": [d.isoformat() for d in film.fc.days],
         "gusts": [{"day": g.day.isoformat(), "mph": g.mph, "place": g.place, "kind": g.kind} for g in film.gusts],
         "deepest_low": low,
-        "seconds": round(film.n_frames / film.fps, 2),
+        "seconds": round(film.n_video / film.fps, 2),
     }
 
 
 def write_part(film, out, i, n, crf=20, progress=print):
     """Section i of n (frames split evenly) as out/part-i.mp4."""
     os.makedirs(out, exist_ok=True)
-    k0, k1 = film.n_frames * i // n, film.n_frames * (i + 1) // n
+    k0, k1 = film.n_video * i // n, film.n_video * (i + 1) // n
 
     def frames():
         for k in range(k0, k1):
             if (k - k0) % 30 == 0:
                 progress(f"  frame {k} ({k0}-{k1 - 1})")
-            yield film.frame(k)
+            yield film.video_frame(k)
     encode(frames(), os.path.join(out, f"part-{i}.mp4"), fps=film.fps, crf=crf)
     return 0
 
@@ -126,7 +126,7 @@ def write_part(film, out, i, n, crf=20, progress=print):
 def finish(film, out, parts, audio=None, crf=20, progress=print):
     """Join the sections into film.mp4 (under 20 MB), then cover.jpg and meta.json."""
     path = os.path.join(out, "film.mp4")
-    join(parts, path, audio=audio, seconds=film.n_frames / film.fps)
+    join(parts, path, audio=audio, seconds=film.n_video / film.fps)
     while os.path.getsize(path) >= MAX_BYTES and crf < 35:
         crf += 3
         progress(f"  {os.path.getsize(path) / 1e6:.1f} MB: again at crf {crf}")
@@ -145,10 +145,10 @@ def write_outputs(film, out, audio=None, crf=20, progress=print):
     path = os.path.join(out, "film.mp4")
 
     def frames():
-        for k in range(film.n_frames):
+        for k in range(film.n_video):
             if k % 60 == 0:
-                progress(f"  frame {k}/{film.n_frames}")
-            yield film.frame(k)
+                progress(f"  frame {k}/{film.n_video}")
+            yield film.video_frame(k)
     encode(frames(), path, fps=film.fps, audio=audio, crf=crf)
     while os.path.getsize(path) >= MAX_BYTES and crf < 35:
         crf += 3

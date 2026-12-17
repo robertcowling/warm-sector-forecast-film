@@ -18,8 +18,10 @@ from scipy.ndimage import map_coordinates
 
 from .data import LONDON, Fetcher, bracket, decode_val, ease, sample, smooth
 from .geo import FILM_BOX, merc
+from .globe import Globe, ease as ease5
 from .gust import daily_gusts
 from .lows import LowPath, low_tracks
+from .sat import Satellite
 from .particles import Flow, soft_blur, wind_px
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +34,7 @@ WARM_UP = 60
 
 # rain, mm/h: where each of the palette's five colours sits, and how opaque the wash is
 RAIN_MM = [0.1, 0.4, 1.2, 3.0, 8.0]
-RAIN_A_MM, RAIN_A = [0.02, 0.4, 1.2, 3.0, 8.0], [0.0, 0.40, 0.64, 0.80, 0.90]
+RAIN_A_MM, RAIN_A = [0.02, 0.4, 1.2, 3.0, 8.0], [0.0, 0.50, 0.72, 0.86, 0.94]
 
 # where the words sit (top band and foot), all inside Instagram's safe areas
 X0, MAX_W = 60, 860
@@ -40,8 +42,9 @@ Y_KICKER, Y_TITLE, Y_DAYS, Y_LINE, Y_NUM = 232, 256, 384, 436, 452
 LINE_W = 960                            # the timeline's length, shared equally by the days
 VEIL_TOP = (420, 560)
 KEY_Y, KEY_W, KEY_GAP = 1832, 320, 100    # the key along the foot (under Instagram's caption, by Rob's choice)
-COAST_LIFT = 0.22                       # how much the land is lifted above the wash and rain
-WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.14, 0.24, 0.34, 0.44]
+INTRO, XF = 3.6, 18                      # the globe opening (s), and the frames it shares with the map
+COAST_LIFT = 0.10                       # how much the land is lifted above the wash and rain
+WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.10, 0.18, 0.26, 0.34]
 ISOBAR_ALPHA, COUNTY_ALPHA = 0.8, 0.55
 LABEL_X = (110, 520, 900)               # the columns where isobars carry their value
 
@@ -66,7 +69,8 @@ def part_of_day(t):
 
 
 class Film:
-    def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3):
+    def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3,
+                 satellite=True):
         self.fc, self.p, self.box, self.fps = fc, palette, box, fps
         self.S = int(round(seconds * fps))
         self.n_frames = int(round((seconds + hold) * fps))
@@ -79,9 +83,11 @@ class Film:
         self.times = [s.valid for s in fc.steps]
         self.wind = [(sample(s.u, s.wind_spec, self.lon2, self.lat2), sample(s.v, s.wind_spec, self.lon2, self.lat2))
                      for s in fc.steps]
-        self.mslp = [sample(s.mslp, s.mslp_spec, self.lon2, self.lat2).astype(np.float32) for s in fc.steps]
-        self.tracks = low_tracks(fc.steps, fc.centres)
-        self.paths = [LowPath(tr, self.times) for tr in self.tracks if len(tr) >= 2]
+        hourly = fc.pressure or fc.steps                     # hourly pressure where the bucket has it
+        self.p_times = [s.valid for s in hourly]
+        self.mslp = [sample(s.mslp, s.mslp_spec, self.lon2, self.lat2).astype(np.float32) for s in hourly]
+        self.tracks = low_tracks(hourly, fc.centres)
+        self.paths = [LowPath(tr, self.p_times) for tr in self.tracks if len(tr) >= 2]
         self.rain_times = [r[0] for r in fc.rain]
         self._rain_cache, self._rain_coords = {}, {}
         self.n_particles, self.seed = particles, seed
@@ -99,7 +105,13 @@ class Film:
         # only strong colour, so the two never blur together
         sea, cool = palette.sea_bottom, palette.coast
         mix = lambda a, b, q: tuple(int(a[i] * (1 - q) + b[i] * q) for i in range(3))
-        self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.5), mix(sea, cool, 0.75), cool, mix(cool, (255, 255, 255), 0.4)], WASH_A))
+        self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.45), mix(sea, cool, 0.65), mix(sea, cool, 0.85), cool], WASH_A))
+        self.globe = Globe(palette, box)
+        self.sat = Satellite(self.fetch, fc.start - timedelta(hours=1)) if satellite else None
+        self.n_intro = int(round(INTRO * fps))
+        self.xf = XF
+        self.lead = self.n_intro - XF                     # video frames before map frame 0
+        self.n_video = self.lead + self.n_frames
         self._base = self._make_base()
         self._coast = self._make_coast()
         self._veil = self._make_veil()
@@ -134,12 +146,16 @@ class Film:
         img = img * (1 - cov) + land * cov
         return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).convert("RGBA")
 
-    def _make_coast(self):
+    def _make_coast(self, cov=None, bold=1.0):
         """The coast, bright and a touch bold with a soft glow, over a faint lift of the land, so the UK stands
-        clear of the weather laid over it."""
-        c = Image.fromarray((self.box.coverage() * 255).astype(np.uint8))
-        edge = (np.asarray(c.filter(ImageFilter.MaxFilter(5)), np.float32)
-                - np.asarray(c.filter(ImageFilter.MinFilter(3)), np.float32)) / 255.0
+        clear of the weather laid over it. `cov` is a land coverage in screen space (the map's, or the globe's)."""
+        cov = self.box.coverage() if cov is None else cov
+        c = Image.fromarray((cov * 255).astype(np.uint8))
+        thin = (np.asarray(c.filter(ImageFilter.MaxFilter(3)), np.float32) - np.asarray(c, np.float32)) / 255.0
+        edge = thin if bold <= 0 else (np.asarray(c.filter(ImageFilter.MaxFilter(5)), np.float32)
+                                       - np.asarray(c.filter(ImageFilter.MinFilter(3)), np.float32)) / 255.0
+        if 0 < bold < 1:                                    # from a fine line far out to the map's bold one
+            edge = thin * (1 - bold) + edge * bold
         bright = tuple(int(v * 0.55 + 255 * 0.45) for v in self.p.coast)
         line = np.zeros((self.H, self.W, 4), np.uint8)
         line[..., :3] = bright
@@ -148,7 +164,7 @@ class Film:
         glow[..., 3] = (glow[..., 3] * 0.55).astype(np.uint8)
         lift = np.zeros((self.H, self.W, 4), np.uint8)
         lift[..., :3] = tuple(int(v * 0.6 + 255 * 0.4) for v in self.p.land)
-        lift[..., 3] = (self.box.coverage() * COAST_LIFT * 255).astype(np.uint8)
+        lift[..., 3] = (cov * COAST_LIFT * 255).astype(np.uint8)
         out = Image.fromarray(lift)
         out.alpha_composite(Image.fromarray(glow))
         out.alpha_composite(Image.fromarray(line))
@@ -214,31 +230,38 @@ class Film:
     def rain_layer(self, t):
         rate = self.rain_at(t)
         h2, w2 = self.lon2.shape
-        out = np.zeros((h2, w2, 4), np.uint8)
-        if rate is not None:
-            for i in range(3):
-                out[..., i] = np.interp(rate, RAIN_MM, [c[i] for c in self.p.rain])
-            out[..., 3] = np.interp(rate, RAIN_A_MM, RAIN_A) * 255
+        out = self._rain_rgba(rate) if rate is not None else np.zeros((h2, w2, 4), np.uint8)
         img = Image.fromarray(out).resize((self.W, self.H), Image.BILINEAR)
         return soft_blur(img, 4)
+
+    def _rain_rgba(self, rate, fade=None):
+        out = np.zeros(rate.shape + (4,), np.uint8)
+        for i in range(3):
+            out[..., i] = np.interp(rate, RAIN_MM, [c[i] for c in self.p.rain])
+        a = np.interp(rate, RAIN_A_MM, RAIN_A)
+        out[..., 3] = (a * (1 if fade is None else fade)) * 255
+        return out
 
     # ── isobars ───────────────────────────────────────────────────────────────────────────────────
     def _pressure(self, t):
         """hPa at full resolution, eased between the 3-hourly steps; kept for the frame being drawn."""
         if getattr(self, "_p_t", None) != t:
-            p2 = np.nan_to_num(sum(w * self.mslp[i] for i, w in ease(self.times, t)), nan=1013.0).astype(np.float32)
+            p2 = np.nan_to_num(sum(w * self.mslp[i] for i, w in ease(self.p_times, t)), nan=1013.0).astype(np.float32)
             self._p = np.asarray(Image.fromarray(p2).resize((self.W, self.H), Image.BICUBIC), np.float32)
             self._p_t = t
         return self._p
 
     def isobar_layer(self, t):
-        p = self._pressure(t) / 4.0
+        return self._isobars(self._pressure(t))
+
+    def _isobars(self, hpa, fade=1.0):
+        p = hpa / 4.0
         frac = p - np.round(p)
         gy, gx = np.gradient(p)
         line = np.clip(1.0 - np.abs(frac) / (np.hypot(gx, gy) * 1.7 + 1e-6), 0, 1)
         layer = np.zeros((self.H, self.W, 4), np.uint8)
         layer[..., :3] = self.p.ink
-        layer[..., 3] = (line * ISOBAR_ALPHA * 255).astype(np.uint8)
+        layer[..., 3] = (line * ISOBAR_ALPHA * fade * 255).astype(np.uint8)
         return Image.fromarray(layer)
 
     def isobar_labels(self, t):
@@ -372,6 +395,12 @@ class Film:
     def _credit(self):
         return "warmsector.com  ·  ECMWF forecast, CC BY 4.0"
 
+    def _globe_credit(self):
+        """The kicker over the globe: the satellite's credit while its clouds are shown."""
+        if self.sat is not None and self.sat.frames():
+            return "warmsector.com  ·  Meteosat imagery, EUMETSAT"
+        return self._credit()
+
     def _words(self, k):
         """[Word] for frame k. A slot is one place on screen: when its words change, the old fade out first."""
         ink, muted = tuple(self.p.ink), tuple(self.p.muted)
@@ -494,7 +523,11 @@ class Film:
         img.alpha_composite(self.label_layer(t))
         img.alpha_composite(self.lows_layer(t))
         img.alpha_composite(self._veil)
-        words = [w for w in self._words(k) if w.alpha > 0.01]
+        self._letter(img, [w for w in self._words(k) if w.alpha > 0.01], k)
+        return img.convert("RGB")
+
+    def _letter(self, img, words, k=None):
+        """The words over the picture: a soft glow of sea behind them, the timeline and key (map frames), grain."""
         halo = Image.new("RGBA", img.size, (0, 0, 0, 0))            # a soft glow of sea behind the words
         hd = ImageDraw.Draw(halo)
         dark = sum(self.p.sea_top) < sum(self.p.ink)
@@ -505,13 +538,187 @@ class Film:
         ha = np.asarray(soft_blur(halo, 18)).copy()
         ha[..., 3] = np.minimum(255, ha[..., 3].astype(np.int32) * 17 // 10).astype(np.uint8)
         img.alpha_composite(Image.fromarray(ha))
-        self._marks(k, img)
+        if k is not None:
+            self._marks(k, img)
         for w in words:
             layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
             ImageDraw.Draw(layer).text(w.xy, w.text, font=w.font, fill=w.colour + (int(255 * w.alpha),))
             img.alpha_composite(layer)
         img.alpha_composite(self._grain)
-        return img.convert("RGB")
+
+    # ── the opening ───────────────────────────────────────────────────────────────────────────────
+    def video_frame(self, v):
+        """Frame v of the video: the globe, a cross-fade, then the map (whose frame numbers are its own)."""
+        m = v - self.lead
+        if m >= self.xf:
+            return self.frame(m)
+        g = self.globe_frame(v)
+        if m < 0:
+            return g
+        return Image.blend(g, self.frame(m), ease5((m + 1) / (self.xf + 1)))
+
+    def _start_weather(self):
+        """Rain (raw, its own canvas) and hourly pressure at the film's start, for the globe."""
+        if getattr(self, "_sw", None) is None:
+            rain = None
+            if self.rain_times:
+                i = bracket(self.rain_times, self.fc.start)[0]
+                _, url, canvas = self.fc.rain[i]
+                b = self.fetch.bytes(url)
+                rain = (decode_val(b), canvas) if b is not None else None
+            hourly = self.fc.pressure or self.fc.steps
+            j = bracket([s.valid for s in hourly], self.fc.start)[0]
+            self._sw = (rain, hourly[j])
+        return self._sw
+
+    def globe_frame(self, v):
+        s = min(1.0, v / (self.n_intro - 1))
+        e = ease5(s)
+        lat, lon, land, mu, glow, hit = self.globe.view(s)
+        t = np.linspace(0, 1, self.H, dtype=np.float32)[:, None, None]
+        sea = np.array(self.p.sea_top, np.float32) * (1 - t) + np.array(self.p.sea_bottom, np.float32) * t
+        sea = np.broadcast_to(sea, (self.H, self.W, 3))
+        landc = np.array(self.p.land, np.float32)
+        earth = sea * (1 - land[..., None]) + landc * land[..., None]
+        shade = 1 - 0.5 * (1 - e) * (1 - mu) ** 1.6                       # rounder far out, flat as it lands
+        rim = (1 - mu) ** 5 * 0.55 * (1 - e)
+        earth = earth * shade[..., None] + np.array(self.p.coast, np.float32) * rim[..., None]
+        img = np.where(hit[..., None], earth, self._sky_at(s))
+        out = Image.fromarray(img.clip(0, 255).astype(np.uint8)).convert("RGBA")
+        out.alpha_composite(self._twinkles(s, v, hit | (glow > 0.02)))
+        (rain, pres) = self._start_weather()
+        la, lo = np.nan_to_num(lat), np.nan_to_num(lon)
+        late = smooth((s - 0.55) / 0.35)                       # the forecast's own weather comes in as it lands
+        cloud = self.sat.at(s / 0.85, la, lo) if self.sat is not None else None
+        if cloud is not None:                                  # the last six hours of real cloud, in the colourway
+            ca = cloud * hit * (1 - 0.85 * smooth((s - 0.6) / 0.35))
+            tint = np.array(self.p.coast, np.float32) * 0.55 + np.array(self.p.ink, np.float32) * 0.45
+            col = np.zeros((self.H, self.W, 4), np.uint8)
+            col[..., :3] = (tint * (0.8 + 0.2 * cloud[..., None])).clip(0, 255)
+            col[..., 3] = (ca ** 0.85 * 0.88 * 255).astype(np.uint8)
+            out.alpha_composite(soft_blur(Image.fromarray(col), 0.8))
+        if rain is not None:
+            arr, cv = rain
+            hc, wc = arr.shape
+            yN, yS = merc(cv["N"]), merc(cv["S"])
+            my = np.log(np.tan(np.pi / 4 + np.radians(np.clip(la, -85, 85)) / 2))
+            rate = map_coordinates(arr, [(yN - my) / (yN - yS) * hc - 0.5, (lo - cv["W"]) / (cv["E"] - cv["W"]) * wc - 0.5],
+                                   order=1, cval=0.0)
+            edge = np.clip(np.minimum.reduce([lo - cv["W"], cv["E"] - lo, la - cv["S"], cv["N"] - la]) / 4, 0, 1)
+            out.alpha_composite(soft_blur(Image.fromarray(self._rain_rgba(rate, hit * edge ** 2 * (late if cloud is not None else 1))), 3))
+        sp = pres.mslp_spec
+        hpa = sample(pres.mslp, sp, lo, la).astype(np.float32)
+        edge = np.clip(np.minimum.reduce([lo - sp["west"], sp["east"] - lo, la - sp["south"], sp["north"] - la]) / 6, 0, 1)
+        iso = np.asarray(self._isobars(hpa, (0.6 + 0.4 * e) * ((0.35 + 0.65 * late) if cloud is not None else 1))).copy()
+        iso[..., 3] = (iso[..., 3] * hit * edge ** 2).astype(np.uint8)
+        out.alpha_composite(Image.fromarray(iso))
+        out.alpha_composite(self._make_coast(land, smooth((s - 0.6) / 0.35)))
+        air = np.zeros((self.H, self.W, 4), np.uint8)
+        air[..., :3] = self.p.coast
+        air[..., 3] = (glow * 0.8 * (1 - e ** 3) * 255).astype(np.uint8)
+        out.alpha_composite(soft_blur(Image.fromarray(air), 3))
+        words = [w for w in self._words(0) if w.slot == "title"]
+        text = self._globe_credit()
+        f = self.f_kicker
+        kick = Word(((self.W - f.getlength(text)) / 2, Y_KICKER), text, f, tuple(self.p.muted),
+                    1 - smooth((s - 0.62) / 0.16), "kick")             # gone before the map's own credit fades in
+        self._letter(out, [kick] + words if kick.alpha > 0.01 else words)
+        return out.convert("RGB")
+
+    # ── the night sky ────────────────────────────────────────────────────────────────────────────
+    SKY_PAD = (260, 200)                                   # the sky is larger than the frame: it drifts as we turn
+
+    def _sky_offset(self, s):
+        e = ease5(s)
+        return 220 * e, 160 * (1 - e)
+
+    def _make_sky(self):
+        """The fixed night sky in the colourway: a deep gradient, faint pastel nebula, a soft Milky Way with its
+        dust of tiny stars, and thousands of faint stars in several tints. Float RGB, larger than the frame."""
+        pw, ph = self.SKY_PAD
+        W, H = self.W + pw, self.H + ph
+        rng = np.random.default_rng(21)
+        t = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+        top, bot = np.array(self.p.sea_top, np.float32) * 0.16, np.array(self.p.sea_bottom, np.float32) * 0.34
+        sky = np.broadcast_to(top * (1 - t) + bot * t, (H, W, 3)).copy()
+
+        def noise(scale, seed):
+            r = np.random.default_rng(seed).random((H // scale + 2, W // scale + 2)).astype(np.float32)
+            im = Image.fromarray((r * 255).astype(np.uint8)).resize((W, H), Image.BICUBIC)
+            return np.asarray(im.filter(ImageFilter.GaussianBlur(scale / 3)), np.float32) / 255.0
+
+        # nebula: two pastel hazes from the rain ramp, very faint
+        for col, seed, k in ((self.p.rain[2], 1, 0.10), (self.p.rain[0], 2, 0.07), (self.p.rain[4], 3, 0.05)):
+            n = np.clip((noise(260, seed) - 0.45) * 2.2, 0, 1) ** 2
+            sky += (np.array(col, np.float32) - sky) * (n * k)[..., None]
+        # the Milky Way: a soft diagonal band, mottled
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        d = (yy - (0.18 * H + 0.55 * xx)) / (0.16 * H)
+        band = np.exp(-d * d) * (0.55 + 0.45 * noise(90, 4)) * np.clip(noise(40, 5) * 1.6 - 0.25, 0, 1)
+        glow = np.array(self.p.coast, np.float32) * 0.5 + np.array(self.p.ink, np.float32) * 0.5
+        sky += (glow - sky) * (band * 0.16)[..., None]
+        # stars: a dust in the band, and faint ones everywhere, each a tint of the palette
+        tints = [np.array(c, np.float32) for c in (self.p.ink, self.p.coast, self.p.rain[2], self.p.wind[2], self.p.rain[4])]
+        n_all, n_band = 4200, 3800
+        xs = np.concatenate([rng.random(n_all) * W, rng.random(n_band * 3) * W])
+        ys = np.concatenate([rng.random(n_all) * H, rng.random(n_band * 3) * H])
+        keep = np.ones(len(xs), bool)
+        dd = (ys[n_all:] - (0.18 * H + 0.55 * xs[n_all:])) / (0.16 * H)
+        keep[n_all:] = rng.random(len(dd)) < np.exp(-dd * dd) * 0.33
+        xs, ys = xs[keep], ys[keep]
+        b = rng.random(len(xs)) ** 3
+        layer = np.zeros((H, W, 3), np.float32)
+        ix, iy = xs.astype(int).clip(0, W - 1), ys.astype(int).clip(0, H - 1)
+        tint = np.stack([tints[k] for k in rng.integers(0, len(tints), len(xs))])
+        np.add.at(layer, (iy, ix), tint * (0.25 + 0.75 * b)[:, None])
+        soft = np.asarray(soft_blur(Image.fromarray(layer.clip(0, 255).astype(np.uint8)).convert("RGBA"), 0.7),
+                          np.float32)[..., :3]
+        sky = sky + np.maximum(layer, soft * 1.4) * 0.9
+        self._sky = sky.clip(0, 255)
+        # the bright ones, drawn each frame so they twinkle: (x, y, size, tint, phase, speed)
+        self._bright = [(rng.random() * W, rng.random() * H, 0.6 + rng.random() ** 2 * 1.6,
+                         tuple(int(c) for c in tints[rng.integers(0, len(tints))]), rng.random() * 6.28,
+                         1.5 + rng.random() * 2.5) for _ in range(90)]
+
+    def _sky_at(self, s):
+        if getattr(self, "_sky", None) is None:
+            self._make_sky()
+        ox, oy = self._sky_offset(s)
+        x0, y0 = int(round(ox)), int(round(oy))
+        return self._sky[y0:y0 + self.H, x0:x0 + self.W]
+
+    def _twinkles(self, s, v, covered):
+        """The brightest stars: a soft glow and, on the biggest, a faint four-point sparkle, each breathing at its
+        own pace; they fade as the earth fills the frame."""
+        layer = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
+        fade = 1 - ease5(s / 0.8)
+        if fade <= 0.01:
+            return layer
+        if getattr(self, "_sky", None) is None:
+            self._make_sky()
+        ox, oy = self._sky_offset(s)
+        sec = v / self.fps
+        glow = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
+        dg, dl = ImageDraw.Draw(glow), ImageDraw.Draw(layer)
+        for x, y, size, tint, ph, sp in self._bright:
+            px, py = x - ox, y - oy
+            if not (-20 < px < self.W + 20 and -20 < py < self.H + 20):
+                continue
+            tw = 0.55 + 0.45 * math.sin(ph + sec * sp) ** 2
+            a = fade * tw
+            r = 4 + 5 * size
+            dg.ellipse([px - r, py - r, px + r, py + r], fill=tint + (int(110 * a),))
+            c = 0.9 + 0.5 * size
+            dl.ellipse([px - c, py - c, px + c, py + c], fill=tint + (int(255 * min(1, a * 1.2)),))
+            if size > 1.4:                                  # a gentle sparkle on the brightest
+                L = 10 + 14 * size * tw
+                for dx, dy in ((L, 0), (0, L)):
+                    dl.line([(px - dx, py - dy), (px + dx, py + dy)], fill=tint + (int(90 * a),), width=1)
+        out = soft_blur(glow, 6)
+        out.alpha_composite(soft_blur(layer, 0.8))
+        m = np.asarray(out).copy()
+        m[..., 3] = (m[..., 3] * ~covered).astype(np.uint8)
+        return Image.fromarray(m)
 
     def cover(self, k):
         """(image, text boxes): frame k's map under a deeper veil with the title large, in two lines, inside the

@@ -129,7 +129,7 @@ def test_bright_day_matches_the_gust_day(film3):
 def test_speed_wash_rises_with_wind():
     """Windy's coloured ground: the wind speed as a soft wash, clear in calm air, strongest in a storm."""
     times = [RUN + timedelta(hours=h) for h in range(3, 133, 3)]
-    for ms, lo, hi in ((1.0, 0, 10), (25.0, 90, 255)):
+    for ms, lo, hi in ((1.0, 0, 10), (25.0, 80, 255)):          # a storm's wash: 0.34 since the richer ground
         fields = {t: {"u": np.full((26, 41), ms), "gust": np.full((26, 41), ms)} for t in times}
         f = FakeFetcher([(RUN, 132, 90)], fields)
         film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=100)
@@ -192,3 +192,30 @@ def test_key_sits_at_the_foot(film3):
     for w in words:
         x0, y0, x1, y1 = d.textbbox(w.xy, w.text, font=w.font)
         assert 1760 <= y0 and y1 <= 1900 and 40 <= x0 and x1 <= 1040
+
+
+def test_hourly_low_ignores_a_second_minimum():
+    """Hourly centres hop to a second minimum for a few hours; the low keeps gliding along its own path."""
+    from film.lows import LowPath
+    times = [RUN + timedelta(hours=i) for i in range(36)]
+    raw = {i: {"lon": -20 + 0.3 * i, "lat": 55.0, "hPa": 970.0} for i in range(36)}
+    for i in (14, 15, 16, 17):
+        raw[i] = {"lon": raw[i]["lon"] + 2.5, "lat": 56.6, "hPa": 971.0}
+    path = LowPath(raw, times)
+    pts = [path.at(RUN + timedelta(minutes=5 * m)) for m in range(0, 12 * 35)]
+    ys = np.array([p[1] for p in pts])
+    assert np.abs(ys - 55.0).max() < 0.3                                # never pulled towards the other minimum
+
+
+def test_hourly_tracks_never_jump_between_minima():
+    """A low that moves 240 km in an hour is a second minimum, not the same low: hourly tracks never join them."""
+    from types import SimpleNamespace
+    from film.lows import _km, low_tracks
+    steps = [SimpleNamespace(valid=RUN + timedelta(hours=i), offset=f"h{i}") for i in range(40)]
+    centres = {}
+    for i in range(40):
+        lat = 57.2 if i < 20 else 59.4                                   # the jump at hour 20 (about 240 km)
+        centres[f"h{i}"] = [{"type": "L", "lon": -14 + 0.2 * i, "lat": lat, "hPa": 975.0}]
+    for tr in low_tracks(steps, centres):
+        ks = sorted(tr)
+        assert all(_km(tr[a], tr[b]) < 160 for a, b in zip(ks, ks[1:]))
