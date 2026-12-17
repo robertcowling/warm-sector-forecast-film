@@ -29,19 +29,9 @@ def test_clock_is_even(film3):
     assert film3.time_at(599) == film3.fc.end
 
 
-LOOKS = ("open", "chart", "serif")
-
-
-@pytest.fixture(scope="module", params=LOOKS)
-def looks(request):
-    f = FakeFetcher([(RUN, 132, 90)])
-    return Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200,
-                look=request.param)
-
-
-def test_words_inside_safe_areas(looks):
+def test_words_inside_safe_areas(film3):
     for k in (0, 150, 300, 450, 599):
-        for x0, y0, x1, y1 in looks.text_boxes(k):
+        for x0, y0, x1, y1 in film3.text_boxes(k):
             assert 220 <= y0 and y1 <= 1540, (k, (x0, y0, x1, y1))
             assert not (x1 > 940 and y1 > 1000), (k, (x0, y0, x1, y1))
 
@@ -96,19 +86,40 @@ def test_county_lines_drawn_on_land_only():
     assert (a[~land] > 40).sum() == 0
 
 
-def test_changing_words_never_overlap(looks):
+def test_changing_words_never_overlap(film3):
     """When the part of day or the day's gust changes, the old words fade out before the new ones fade in."""
-    for k in range(looks.n_frames):
+    for k in range(film3.n_frames):
         slots = {}
-        for w in looks._words(k):
+        for w in film3._words(k):
             if w.alpha > 0.01:
                 slots.setdefault(w.slot, set()).add(w.text)
         assert all(len(v) == 1 for v in slots.values()), (k, slots)
 
 
-def test_open_look_marks_the_day_on_a_line(looks):
-    if looks.look != "open":
-        pytest.skip("timeline only in the open look")
-    xs = [looks.timeline_x(k) for k in range(0, looks.n_frames, 30)]
+def test_timeline_dot_moves_across_the_days(film3):
+    xs = [film3.timeline_x(k) for k in range(0, film3.n_frames, 30)]
     assert xs == sorted(xs) and 60 <= xs[0] and xs[-1] <= 1020
     assert xs[-1] - xs[0] > 600
+
+
+def test_timeline_fills_the_width_for_two_days():
+    f = FakeFetcher([(RUN, 51, 51)])
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    assert len(film.fc.days) == 2
+    assert abs(film.timeline_x(film.n_frames - 1) - 1020) < 2
+    assert len(film.slot_seq) == 2
+
+
+def test_small_hours_belong_to_the_new_day():
+    from film.render import part_of_day
+    assert part_of_day(utc(2026, 12, 18, 2)) == "Early Friday"
+    assert part_of_day(utc(2026, 12, 17, 22)) == "Thursday night"
+    assert part_of_day(utc(2026, 12, 18, 9)) == "Friday morning"
+
+
+def test_bright_day_matches_the_gust_day(film3):
+    """The day in bold on the timeline is always the day whose gust is shown."""
+    for k in range(film3.n_frames):
+        bright = [s for s, seq in enumerate(film3.slot_seq) if seq[k][1]]
+        assert bright == [film3.days_at[k]], k
+        assert film3.slot_seq[bright[0]][k][0].replace("Early ", "").startswith(f"{film3.fc.days[bright[0]]:%A}")
