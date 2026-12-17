@@ -10,6 +10,7 @@ service does not give is left out; with none at all the globe opens without clou
 """
 
 import io
+import sys
 from datetime import timedelta
 
 import numpy as np
@@ -52,13 +53,16 @@ class Satellite:
     def _get(self, t, box):
         try:
             b = self.fetch.bytes(url(t, box))
-        except DataError:
+        except DataError as e:
+            print(f"satellite {t:%H:%M}: {e}", file=sys.stderr)
             return None
         if not b:
+            print(f"satellite {t:%H:%M}: refused or missing (403/404)", file=sys.stderr)
             return None
         try:
             arr = np.asarray(Image.open(io.BytesIO(b)).convert("RGBA"))
         except Exception:  # noqa: BLE001 - an error page instead of a picture
+            print(f"satellite {t:%H:%M}: not a picture: {b[:160]!r}", file=sys.stderr)
             return None
         return cloud_alpha(arr).astype(np.float32)
 
@@ -69,6 +73,7 @@ class Satellite:
             with ThreadPoolExecutor(7) as ex:
                 discs = list(ex.map(lambda t: self._get(t, DISC), self.times))
             self._frames = [(t, d, None) for t, d in zip(self.times, discs) if d is not None]
+            print(f"satellite: {len(self._frames)} of {len(self.times)} pictures", file=sys.stderr)
         return self._frames
 
     def at(self, w, lat, lon):

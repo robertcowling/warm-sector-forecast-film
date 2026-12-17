@@ -70,7 +70,7 @@ def part_of_day(t):
 
 class Film:
     def __init__(self, fc, palette, seconds=18.0, hold=2.0, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3,
-                 satellite=True):
+                 satellite=True, marble=True):
         self.fc, self.p, self.box, self.fps = fc, palette, box, fps
         self.S = int(round(seconds * fps))
         self.n_frames = int(round((seconds + hold) * fps))
@@ -108,6 +108,7 @@ class Film:
         mix = lambda a, b, q: tuple(int(a[i] * (1 - q) + b[i] * q) for i in range(3))
         self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.45), mix(sea, cool, 0.65), mix(sea, cool, 0.85), cool], WASH_A))
         self.globe = Globe(palette, box)
+        self.marble = marble
         self.sat = Satellite(self.fetch, fc.start - timedelta(hours=1)) if satellite else None
         self.n_intro = int(round(INTRO * fps))
         self.xf = XF
@@ -582,6 +583,15 @@ class Film:
         sea = np.broadcast_to(sea, (self.H, self.W, 3))
         landc = np.array(self.p.land, np.float32)
         earth = sea * (1 - land[..., None]) + landc * land[..., None]
+        k = 1 - smooth((s - 0.45) / 0.45)                     # Blue Marble's relief, gone before the map takes over
+        if self.marble and k > 0:
+            rel = self.globe.relief(lat, lon, s)
+            on_sea = np.clip(0.8 + 2.6 * (rel - 0.12), 0.65, 1.6)            # shelves light, deeps dark
+            on_land = np.clip(0.62 + 1.25 * (rel - 0.25), 0.5, 1.5)          # deserts and mountains light, forest dark
+            fac = on_sea * (1 - land) + on_land * land
+            earth = earth * (1 + (fac - 1) * k)[..., None]
+            snow = np.clip((rel - 0.62) / 0.25, 0, 1) * land * k             # ice and snow towards the ink
+            earth = earth + (np.array(self.p.ink, np.float32) * 0.9 - earth) * (snow * 0.7)[..., None]
         shade = 1 - 0.5 * (1 - e) * (1 - mu) ** 1.6                       # rounder far out, flat as it lands
         rim = (1 - mu) ** 5 * 0.55 * (1 - e)
         earth = earth * shade[..., None] + np.array(self.p.coast, np.float32) * rim[..., None]
@@ -615,10 +625,20 @@ class Film:
         iso[..., 3] = (iso[..., 3] * hit * edge ** 2).astype(np.uint8)
         out.alpha_composite(Image.fromarray(iso))
         out.alpha_composite(self._make_coast(land, smooth((s - 0.6) / 0.35)))
+        # the atmosphere: a thin glow all round, and a bright crescent where the sun catches it (upper left)
+        ys, xs = np.nonzero(hit)
+        gx, gy = (xs.mean(), ys.mean()) if len(xs) else (self.W / 2, self.H / 2)
+        gr = math.sqrt(hit.sum() / math.pi) if len(xs) else 0.0
+        yy, xx = np.mgrid[0:self.H, 0:self.W].astype(np.float32)
+        lit = np.clip(0.5 + 0.8 * ((gx - xx) * 0.7071 + (gy - yy) * 0.7071) / max(gr, 1.0), 0, 1) ** 1.6
+        bright = np.array(self.p.coast, np.float32) * 0.4 + 255 * 0.6
         air = np.zeros((self.H, self.W, 4), np.uint8)
-        air[..., :3] = self.p.coast
-        air[..., 3] = (glow * 0.8 * (1 - e ** 3) * 255).astype(np.uint8)
-        out.alpha_composite(soft_blur(Image.fromarray(air), 3))
+        air[..., :3] = (np.array(self.p.coast, np.float32) * (1 - lit[..., None]) + bright * lit[..., None]).astype(np.uint8)
+        wide = np.clip(glow * (0.55 + 1.2 * lit), 0, 1)
+        inner = np.where(hit, (1 - mu) ** 6 * lit * 1.4, 0)                 # the lit limb from inside the globe
+        air[..., 3] = (np.clip(wide + inner, 0, 1) * (1 - e ** 3) * 255).astype(np.uint8)
+        out.alpha_composite(soft_blur(Image.fromarray(air), 2.5))
+        out = self._flare(out, s, gx, gy, gr, hit)
         words = [w for w in self._words(0) if w.slot == "title"]
         text = self._globe_credit()
         f = self.f_kicker
@@ -626,6 +646,47 @@ class Film:
                     1 - smooth((s - 0.62) / 0.16), "kick")             # gone before the map's own credit fades in
         self._letter(out, [kick] + words if kick.alpha > 0.01 else words)
         return out.convert("RGB")
+
+    # ── the sun ───────────────────────────────────────────────────────────────────────────────────
+    def _flare(self, img, s, gx, gy, gr, hit):
+        """The sun just rising over the earth's sunlit edge: a bloom spilling over the limb, a fine starburst, a thin
+        streak and faint ghosts along the line through the frame, in the colourway's warm tints, added as light. It
+        sinks behind the earth as the camera dives."""
+        fade = 1 - ease5(s / 0.42)
+        if fade <= 0.01 or gr <= 0:
+            return img
+        sx, sy = gx - gr * 0.7071 * 1.015, gy - gr * 0.7071 * 1.015            # just behind the upper-left limb
+        sx, sy = sx - 40 * s, sy - 40 * s
+        warm = np.array(self.p.wind[2], np.float32) * 0.5 + 255 * 0.5
+        cool = np.array(self.p.coast, np.float32) * 0.6 + 255 * 0.4
+        H, W = self.H, self.W
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        rr = np.hypot(xx - sx, yy - sy)
+        light = np.zeros((H, W, 3), np.float32)
+        light += warm * (np.exp(-(rr / 300) ** 2) * 0.38)[..., None]          # the bloom
+        light += 255 * (np.exp(-(rr / 22) ** 2) * 1.0)[..., None]             # the sun itself
+        light += warm * (np.exp(-(rr / 60) ** 2) * 0.55)[..., None]
+        ang = np.arctan2(yy - sy, xx - sx)
+        rays = np.zeros((H, W), np.float32)                                   # a fine starburst, turning slowly
+        for k, (n, w) in enumerate(((6, 0.012), (14, 0.005))):
+            phase = (ang * n / 2 + s * (0.6 if k else -0.4)) % math.pi - math.pi / 2
+            rays += np.exp(-(phase / (w * n)) ** 2) * (0.26 if k == 0 else 0.08)
+        light += cool * (rays * np.exp(-rr / 240) * 0.9)[..., None]
+        streak = np.exp(-((yy - sy) / 3.2) ** 2) * np.exp(-np.abs(xx - sx) / 520)  # a thin horizontal streak
+        light += cool * (streak * 0.35)[..., None]
+        dx, dy = W / 2 - sx, H * 0.55 - sy                                    # ghosts along the line through the frame
+        for t, rad, k, c in ((0.55, 26, 0.10, self.p.rain[2]), (1.15, 64, 0.06, self.p.rain[0]),
+                             (1.55, 38, 0.08, self.p.rain[4]), (1.9, 110, 0.035, self.p.coast)):
+            cx, cy = sx + dx * t, sy + dy * t
+            g = np.hypot(xx - cx, yy - cy) / rad
+            ring = np.clip(1 - g, 0, 1) ** 0.6 * 0.6 + np.exp(-((g - 0.92) / 0.08) ** 2) * 0.5
+            light += np.array(c, np.float32) * (ring * k)[..., None]
+        light *= np.where(hit, 0.3, 1.0)[..., None]                           # only a little spills onto the earth
+        core = np.exp(-(rr / 30) ** 2)
+        light -= (255 * core * hit)[..., None] * 0.9                           # but the disc itself is behind it
+        arr = np.asarray(img.convert("RGB"), np.float32) + np.clip(light, 0, None) * fade
+        out = Image.fromarray(arr.clip(0, 255).astype(np.uint8)).convert("RGBA")
+        return out
 
     # ── the night sky ────────────────────────────────────────────────────────────────────────────
     SKY_PAD = (260, 200)                                   # the sky is larger than the frame: it drifts as we turn
@@ -649,24 +710,29 @@ class Film:
             im = Image.fromarray((r * 255).astype(np.uint8)).resize((W, H), Image.BICUBIC)
             return np.asarray(im.filter(ImageFilter.GaussianBlur(scale / 3)), np.float32) / 255.0
 
-        # nebula: two pastel hazes from the rain ramp, very faint
-        for col, seed, k in ((self.p.rain[2], 1, 0.10), (self.p.rain[0], 2, 0.07), (self.p.rain[4], 3, 0.05)):
-            n = np.clip((noise(260, seed) - 0.45) * 2.2, 0, 1) ** 2
-            sky += (np.array(col, np.float32) - sky) * (n * k)[..., None]
-        # the Milky Way: a soft diagonal band, mottled
+        # the Milky Way: a luminous diagonal band, its colour drifting along it through the rain ramp's pastels,
+        # mottled with clouds of stars and cut by dark dust lanes
         yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
         d = (yy - (0.18 * H + 0.55 * xx)) / (0.16 * H)
-        band = np.exp(-d * d) * (0.55 + 0.45 * noise(90, 4)) * np.clip(noise(40, 5) * 1.6 - 0.25, 0, 1)
-        glow = np.array(self.p.coast, np.float32) * 0.5 + np.array(self.p.ink, np.float32) * 0.5
-        sky += (glow - sky) * (band * 0.16)[..., None]
+        along = np.clip(xx / W, 0, 1)
+        ramp = [np.array(c, np.float32) for c in (self.p.rain[0], self.p.rain[2], self.p.rain[4])]
+        col = np.where((along < 0.5)[..., None], ramp[0] * (1 - along[..., None] * 2) + ramp[1] * (along[..., None] * 2),
+                       ramp[1] * (2 - along[..., None] * 2) + ramp[2] * (along[..., None] * 2 - 1))
+        col = col * 0.85 + np.array(self.p.ink, np.float32) * 0.15
+        clouds = 0.45 + 0.55 * noise(70, 4) * np.clip(noise(28, 5) * 1.7 - 0.2, 0, 1.4)
+        band = (np.exp(-d * d * 1.3) * 0.75 + np.exp(-d * d * 6) * 0.45) * clouds
+        lanes = np.exp(-((d + 0.08) / 0.22) ** 2) * np.clip(noise(22, 6) * 2.2 - 0.7, 0, 1)
+        band = band * (1 - 0.65 * lanes)
+        halo = np.exp(-d * d * 0.35) * 0.10                               # a faint wide glow around it
+        sky += (col - sky) * np.clip(band * 0.42 + halo, 0, 0.8)[..., None]
         # stars: a dust in the band, and faint ones everywhere, each a tint of the palette
         tints = [np.array(c, np.float32) for c in (self.p.ink, self.p.coast, self.p.rain[2], self.p.wind[2], self.p.rain[4])]
-        n_all, n_band = 4200, 3800
+        n_all, n_band = 3000, 9000
         xs = np.concatenate([rng.random(n_all) * W, rng.random(n_band * 3) * W])
         ys = np.concatenate([rng.random(n_all) * H, rng.random(n_band * 3) * H])
         keep = np.ones(len(xs), bool)
         dd = (ys[n_all:] - (0.18 * H + 0.55 * xs[n_all:])) / (0.16 * H)
-        keep[n_all:] = rng.random(len(dd)) < np.exp(-dd * dd) * 0.33
+        keep[n_all:] = rng.random(len(dd)) < np.exp(-dd * dd * 1.5) * 0.6
         xs, ys = xs[keep], ys[keep]
         b = rng.random(len(xs)) ** 3
         layer = np.zeros((H, W, 3), np.float32)
@@ -678,9 +744,18 @@ class Film:
         sky = sky + np.maximum(layer, soft * 1.4) * 0.9
         self._sky = sky.clip(0, 255)
         # the bright ones, drawn each frame so they twinkle: (x, y, size, tint, phase, speed)
-        self._bright = [(rng.random() * W, rng.random() * H, 0.6 + rng.random() ** 2 * 1.6,
+        self._bright = [(rng.random() * W, rng.random() * H, 0.5 + rng.random() ** 2 * 1.0,
                          tuple(int(c) for c in tints[rng.integers(0, len(tints))]), rng.random() * 6.28,
-                         1.5 + rng.random() * 2.5) for _ in range(90)]
+                         1.5 + rng.random() * 2.5) for _ in range(70)]
+        # a dozen hero stars, spread out so no two crowd: big, crisp, sparkling
+        heroes = []
+        while len(heroes) < 12:
+            x, y = rng.random() * W, rng.random() * H
+            if all((x - a) ** 2 + (y - b) ** 2 > 230 ** 2 for a, b, *_ in heroes):
+                tint = tints[rng.integers(0, len(tints))] * 0.45 + 255 * 0.55
+                heroes.append((x, y, 2.2 + rng.random() * 1.2, tuple(int(c) for c in tint), rng.random() * 6.28,
+                               1.2 + rng.random() * 1.6))
+        self._bright += heroes
 
     def _sky_at(self, s):
         if getattr(self, "_sky", None) is None:
@@ -706,16 +781,17 @@ class Film:
             px, py = x - ox, y - oy
             if not (-20 < px < self.W + 20 and -20 < py < self.H + 20):
                 continue
-            tw = 0.55 + 0.45 * math.sin(ph + sec * sp) ** 2
+            hero = size > 2.0
+            tw = (0.35 + 0.65 * math.sin(ph + sec * sp) ** 2) if hero else (0.55 + 0.45 * math.sin(ph + sec * sp) ** 2)
             a = fade * tw
-            r = 4 + 5 * size
-            dg.ellipse([px - r, py - r, px + r, py + r], fill=tint + (int(110 * a),))
-            c = 0.9 + 0.5 * size
-            dl.ellipse([px - c, py - c, px + c, py + c], fill=tint + (int(255 * min(1, a * 1.2)),))
-            if size > 1.4:                                  # a gentle sparkle on the brightest
-                L = 10 + 14 * size * tw
-                for dx, dy in ((L, 0), (0, L)):
-                    dl.line([(px - dx, py - dy), (px + dx, py + dy)], fill=tint + (int(90 * a),), width=1)
+            r = 4 + 6 * size
+            dg.ellipse([px - r, py - r, px + r, py + r], fill=tint + (int((150 if hero else 100) * a),))
+            c = 0.8 + 0.55 * size
+            dl.ellipse([px - c, py - c, px + c, py + c], fill=tint + (int(255 * min(1, a * 1.3)),))
+            if hero:                                         # a crisp four-point sparkle, and a faint diagonal one
+                L = 26 + 34 * size * tw
+                for dx, dy, k in ((L, 0, 200), (0, L, 200), (L * 0.4, L * 0.4, 90), (L * 0.4, -L * 0.4, 90)):
+                    dl.line([(px - dx, py - dy), (px + dx, py + dy)], fill=tint + (int(k * a),), width=1)
         out = soft_blur(glow, 6)
         out.alpha_composite(soft_blur(layer, 0.8))
         m = np.asarray(out).copy()

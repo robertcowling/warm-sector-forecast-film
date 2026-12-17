@@ -1,14 +1,14 @@
 name: film
 
-# The Warm Sector forecast film, "Your weekend forecast" (Friday to Sunday): Thursdays at 12:30 UTC, from that
-# morning's 00Z ECMWF run, ready to post on Friday morning; or by hand.
+# The Warm Sector forecast film, "Your weekend forecast": Fridays at 06:30 UTC from the 00Z ECMWF run (its gusts
+# reach 90 h, so Friday's run is the first to cover the whole of Sunday), ready to post that morning; or by hand.
 # One job plans the film (start time, run, colourway); six free runners each render a sixth of the frames in
 # parallel, every one replaying the particles from the first frame so the sections join seamlessly; a last job
 # joins them, makes the cover and publishes film.mp4, cover.jpg and meta.json as a release. Any failure publishes
 # nothing.
 on:
   schedule:
-    - cron: '30 12 * * 4'
+    - cron: '30 6 * * 5'
   workflow_dispatch:
     inputs:
       palette:

@@ -71,3 +71,41 @@ def test_the_sky_is_starry_and_alive(film):
     tint = stars[:, 2] - stars[:, 0]                                   # bluish and warm stars both
     assert (tint > 12).sum() > 20 and (tint < -12).sum() > 20
     assert np.abs(a[1600:1900] - b[1600:1900]).max() > 30            # the sky twinkles and drifts
+
+
+def test_the_milky_way_shines(film):
+    """A luminous band of dust across the sky, clearly brighter than the sky either side of it."""
+    film._make_sky()
+    sky = film._sky.mean(-1)
+    H, W = sky.shape
+    yy, xx = np.mgrid[0:H, 0:W]
+    d = np.abs(yy - (0.18 * H + 0.55 * xx)) / (0.16 * H)
+    assert np.median(sky[d < 0.3]) > np.median(sky[d > 1.8]) + 18
+
+
+def test_the_sunlit_rim(film):
+    """The globe's rim glows on its sunlit side, far brighter than on its dark side."""
+    img = np.asarray(film.globe_frame(0), np.float32).mean(-1)
+    lat, lon, land, mu, glow, hit = film.globe.view(0.0)
+    ring = (glow > 0.3) & (glow < 0.9)
+    ys, xs = np.nonzero(ring)
+    cx, cy = xs.mean(), ys.mean()
+    lit = ring & (np.arange(img.shape[1])[None, :] < cx) & (np.arange(img.shape[0])[:, None] < cy)
+    dark = ring & (np.arange(img.shape[1])[None, :] > cx) & (np.arange(img.shape[0])[:, None] > cy)
+    assert img[lit].mean() > img[dark].mean() + 40
+
+
+def test_blue_marble_relief_in_the_colourway():
+    """Blue Marble's relief shades the globe's land and sea (mountains, deserts, the sea floor), in the palette's
+    own colours: more texture than the flat globe, and no colour from outside the colourway's hues."""
+    f = FakeFetcher([(RUN, 132, 90)])
+    fc = load_forecast(f, utc(2026, 12, 17, 6, 20))
+    flat = Film(fc, PALETTES["night-teal"], fetch=f, particles=100, satellite=False, marble=False)
+    rich = Film(fc, PALETTES["night-teal"], fetch=f, particles=100, satellite=False)
+    box = (slice(1000, 1300), slice(560, 900))                        # Africa and the Atlantic beside it
+    a = np.asarray(flat.globe_frame(0), np.float32)[box]
+    b = np.asarray(rich.globe_frame(0), np.float32)[box]
+    assert b.mean(-1).std() > a.mean(-1).std() * 1.5
+    k = rich.globe_frame(rich.n_intro - 1)                             # and gone by the handover
+    m = flat.globe_frame(flat.n_intro - 1)
+    assert np.abs(np.asarray(k, np.float32) - np.asarray(m, np.float32)).mean() < 2

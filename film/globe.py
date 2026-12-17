@@ -69,6 +69,21 @@ def _detail():
     return _raster(["europe.geojson", "uk-counties.geojson"], (W, E, S, N), px)
 
 
+@lru_cache(maxsize=1)
+def _marble():
+    """NASA Blue Marble Next Generation, December, topography and bathymetry (public domain), as brightness 0..1 in
+    box-filtered halvings: only its light and shade is used, recoloured into the palette."""
+    img = Image.open(os.path.join(GEO, "bluemarble-december.jpg")).convert("L")
+    px = img.width / 360.0
+    levels = []
+    while True:
+        levels.append((px, np.asarray(img, np.float32) / 255.0))
+        if img.width < 300:
+            return levels
+        img = img.resize((img.width // 2, img.height // 2), Image.BOX)
+        px /= 2
+
+
 def _pick(levels, want):
     """The two levels either side of `want` px per degree and the blend between them (finest first)."""
     for i in range(len(levels) - 1):
@@ -134,6 +149,17 @@ class Globe:
         T = unit(*self.target(s))
         scale = f * math.radians(1.0) / float(np.linalg.norm(T - C))      # screen px per degree near the target
         return lat, lon, self._land(lat, lon, hit, scale * 1.4), mu, glow, hit
+
+    def relief(self, lat, lon, s):
+        """Blue Marble's brightness at lat/lon (0 off the globe), sampled at the screen's scale."""
+        C, F, R, U, f, cy = self.pose(s)
+        T = unit(*self.target(s))
+        want = f * math.radians(1.0) / float(np.linalg.norm(T - C)) * 1.4
+        (pa, a), (pb, b), w = _pick(_marble(), want)
+        la, lo = np.nan_to_num(lat), np.nan_to_num(lon)
+        look = lambda px, arr: map_coordinates(arr, [(90 - la) * px - 0.5, (lo + 180) * px - 0.5], order=1,
+                                                mode="grid-wrap")
+        return (look(pa, a) * w + look(pb, b) * (1 - w)).astype(np.float32)
 
     def target(self, s):
         q = self._q(s)

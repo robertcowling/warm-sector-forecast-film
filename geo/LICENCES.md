@@ -10,3 +10,6 @@
 
 The opening's clouds are Meteosat 10.8 micron infrared from EUMETSAT's view service, fetched at render time and never
 stored here. Credit on screen while they show: "Meteosat imagery, EUMETSAT" (contains modified EUMETSAT Meteosat data).
+- `bluemarble-december.jpg`: NASA Blue Marble Next Generation, December 2004, topography and bathymetry
+  (world.topo.bathy.200412.3x5400x2700.jpg; NASA Earth Observatory, Reto Stockli; public domain). Only its light
+  and shade is used, recoloured into each colourway.
