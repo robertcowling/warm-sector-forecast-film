@@ -13,14 +13,26 @@ MS_MPH = 2.23694
 PX_PER_MPH = 0.07
 FLOOR_MPH = 6.0                       # light air still drifts at this pace, its own direction kept
 FADE = 20
-GLOW_RADIUS, GLOW = 5, 0.7
+GLOW_RADIUS, GLOW = 4, 0.25
+
+
+def soft_blur(img, radius):
+    """Gaussian blur of an RGBA image without dark fringes: colour is blurred weighted by alpha."""
+    a = np.asarray(img, np.float32)
+    al = a[..., 3:4] / 255.0
+    pre = np.concatenate([a[..., :3] * al, al * 255.0], axis=2)
+    chans = [np.asarray(Image.fromarray(pre[..., i].clip(0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(radius)),
+                        np.float32) for i in range(4)]
+    out_a = chans[3] / 255.0
+    rgb = np.stack(chans[:3], axis=2) / np.maximum(out_a, 1e-3)[..., None]
+    out = np.concatenate([rgb.clip(0, 255), chans[3][..., None]], axis=2).astype(np.uint8)
+    return Image.fromarray(out)
 
 
 def beaufort_mph(b):
     return 0.836 * b ** 1.5 * MS_MPH
 
 
-RAMP_MPH = [beaufort_mph(b) for b in (2, 4, 6, 8, 10)]
 
 
 def wind_px(u, v, box=None):
@@ -67,53 +79,47 @@ class Flow:
             self.life[dead] = self.rng.integers(self.lifespan[0], self.lifespan[1], k)
             self.hist[dead] = np.stack([self.x[dead], self.y[dead]], -1)[:, None, :]
 
-    @staticmethod
-    def ramp_colour(mph, ramp):
-        mph = np.asarray(mph, dtype=np.float32)
-        return np.stack([np.interp(mph, RAMP_MPH, [c[i] for c in ramp]) for i in range(3)], -1)
+    def draw(self, speed_mph, colour, alpha=0.8):
+        """RGBA image of every trail, all one colour (Windy's way: the speed is shown by the ground beneath).
 
-    def draw(self, speed_mph, ramp, alpha=0.85):
-        """RGBA image of every trail; speed_mph is the half-resolution wind speed."""
+        Each segment of a trail is sampled at least once per pixel of its length, so fast particles draw unbroken
+        streaks; samples are splatted bilinearly (anti-aliased). Alpha tapers to nothing at the tail, and light air
+        is fainter than a gale.
+        """
         w, h = self.size
         hx = np.clip((self.hist[:, -1, 0] * 0.5).astype(np.int32), 0, speed_mph.shape[1] - 1)
         hy = np.clip((self.hist[:, -1, 1] * 0.5).astype(np.int32), 0, speed_mph.shape[0] - 1)
         head = speed_mph[hy, hx]
-        col = self.ramp_colour(head, ramp)                                  # (n, 3)
-        life = self.life_alpha() * alpha * np.interp(head, [5.0, 40.0], [0.55, 1.0])   # light air is fainter
+        life = self.life_alpha() * alpha * np.interp(head, [3.0, 30.0], [0.45, 1.0])
         depth = np.minimum(self.age, self.trail - 1)                        # a young particle's trail is short
         j = np.arange(self.trail - 1)
-        f = ((j + 1) / (self.trail - 1)) ** 1.3
-        idxs, was, cols = [], [], []
-        for s in (0.0, 0.5):
-            px = self.hist[:, :-1, 0] * (1 - s) + self.hist[:, 1:, 0] * s          # (n, trail-1)
+        seg = np.hypot(*(self.hist[:, 1:] - self.hist[:, :-1]).transpose(2, 0, 1))
+        live = j[None, :] >= (self.trail - 1 - depth)[:, None]
+        reach = float(seg[live].max()) if live.any() else 1.0
+        S = int(np.clip(np.ceil(reach * 1.2), 2, 14))
+        idxs, was = [], []
+        for s in np.arange(S) / S:
+            f = ((j + s + 1) / (self.trail - 1)) ** 1.4                    # taper: bright head, nothing at the tail
+            px = self.hist[:, :-1, 0] * (1 - s) + self.hist[:, 1:, 0] * s
             py = self.hist[:, :-1, 1] * (1 - s) + self.hist[:, 1:, 1] * s
-            a = life[:, None] * f[None, :] * (j[None, :] >= (self.trail - 1 - depth)[:, None])
-            ok = (px >= 0) & (px < w - 1) & (py >= 0) & (py < h - 1) & (a > 0.004)
+            a = life[:, None] * np.minimum(f, 1.0)[None, :] * live * np.minimum(seg / S, 1.0)   # per px of line
+            ok = (px >= 0) & (px < w - 1) & (py >= 0) & (py < h - 1) & (a > 0.002) & (seg < 40)
             px, py, a = px[ok], py[ok], a[ok]
-            cc = np.broadcast_to(col[:, None, :], ok.shape + (3,))[ok]
             x0, y0 = px.astype(np.int32), py.astype(np.int32)
             fx, fy = px - x0, py - y0
             for dx, dy, wt in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)),
                                (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
                 idxs.append((y0 + dy) * w + (x0 + dx))
                 was.append(a * wt)
-                cols.append(cc)
-        acc_a = np.zeros(w * h)
-        acc_c = np.zeros((3, w * h))
+        acc = np.zeros(w * h)
         if idxs:
-            idx, wa, cc = np.concatenate(idxs), np.concatenate(was), np.concatenate(cols)
-            acc_a = np.bincount(idx, wa, w * h)
-            for i in range(3):
-                acc_c[i] = np.bincount(idx, wa * cc[:, i], w * h)
-        A = np.minimum(1.0, acc_a)
-        C = acc_c / np.maximum(acc_a, 1e-6)
+            acc = np.bincount(np.concatenate(idxs), np.concatenate(was), w * h)
         img = np.zeros((h, w, 4), np.uint8)
-        img[..., :3] = np.clip(C.T.reshape(h, w, 3), 0, 255)
-        img[..., 3] = (A.reshape(h, w) * 255).astype(np.uint8)
-        sharp = Image.fromarray(img)
-        glow = sharp.filter(ImageFilter.GaussianBlur(GLOW_RADIUS))
-        ga = np.asarray(glow).copy()
-        ga[..., 3] = (ga[..., 3] * GLOW).astype(np.uint8)
-        out = Image.fromarray(ga)
+        img[..., :3] = colour
+        img[..., 3] = (np.minimum(1.0, acc).reshape(h, w) * 255).astype(np.uint8)
+        sharp = soft_blur(Image.fromarray(img), 0.35)
+        glow = np.asarray(soft_blur(sharp, GLOW_RADIUS)).copy()
+        glow[..., 3] = (glow[..., 3] * GLOW).astype(np.uint8)
+        out = Image.fromarray(glow)
         out.alpha_composite(sharp)
         return out

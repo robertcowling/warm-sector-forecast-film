@@ -14,7 +14,7 @@ RUN = utc(2026, 12, 17, 0)
 @pytest.fixture(scope="module")
 def film3():
     f = FakeFetcher([(RUN, 132, 90)])
-    return Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=800)
+    return Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=800)
 
 
 def test_frame_size_and_count(film3):
@@ -38,13 +38,13 @@ def test_words_inside_safe_areas(film3):
 
 def test_title_matches_days():
     f = FakeFetcher([(RUN, 51, 51)])
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     assert film.title == "The next two days"
 
 
 def test_gust_line_matches_clock_day():
     f = FakeFetcher([(utc(2026, 12, 17, 12), 132, 90)])
-    film = Film(load_forecast(f, utc(2026, 12, 17, 21, 30)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 21, 30)), PALETTES["night-teal"], fetch=f, particles=200)
     assert film.day_index(0) == 0                       # tonight's lead-in shows the first day's figure
     assert film.gusts[0].day == film.fc.days[0]
     last = film.n_frames - 1
@@ -56,7 +56,7 @@ def test_calm_film_still_has_moving_particles():
     times = [RUN + timedelta(hours=h) for h in range(3, 133, 3)]
     calm = {t: {"u": np.full((26, 41), 3.0), "gust": np.full((26, 41), 5.0)} for t in times}
     f = FakeFetcher([(RUN, 132, 90)], calm)
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=2000)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=2000)
     a, b = np.asarray(film.particle_layer(100)), np.asarray(film.particle_layer(140))
     assert (a[..., 3] > 20).sum() > 3000
     assert np.abs(a.astype(int) - b.astype(int)).sum() > 0
@@ -68,7 +68,7 @@ def test_isobars_are_labelled_with_their_pressure():
     lat = np.linspace(65.0, 40.0, 26)[:, None] * np.ones((1, 41))
     fields = {t: {"mslp": 1060.0 - lat} for t in times}
     f = FakeFetcher([(RUN, 132, 90)], fields)
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     labels = film.isobar_labels(film.time_at(100))
     assert len(labels) >= 4
     land = film.box.land_mask()
@@ -79,7 +79,7 @@ def test_isobars_are_labelled_with_their_pressure():
 
 def test_county_lines_drawn_on_land_only():
     f = FakeFetcher([(RUN, 132, 90)])
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     a = np.asarray(film.county_layer())[..., 3]
     land = film.box.coverage() > 0.01
     assert (a > 40).sum() > 5000
@@ -104,7 +104,7 @@ def test_timeline_dot_moves_across_the_days(film3):
 
 def test_timeline_fills_the_width_for_two_days():
     f = FakeFetcher([(RUN, 51, 51)])
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     assert len(film.fc.days) == 2
     assert abs(film.timeline_x(film.n_frames - 1) - 1020) < 2
     assert len(film.slot_seq) == 2
@@ -123,3 +123,14 @@ def test_bright_day_matches_the_gust_day(film3):
         bright = [s for s, seq in enumerate(film3.slot_seq) if seq[k][1]]
         assert bright == [film3.days_at[k]], k
         assert film3.slot_seq[bright[0]][k][0].replace("Early ", "").startswith(f"{film3.fc.days[bright[0]]:%A}")
+
+
+def test_speed_wash_rises_with_wind():
+    """Windy's coloured ground: the wind speed as a soft wash, clear in calm air, strongest in a storm."""
+    times = [RUN + timedelta(hours=h) for h in range(3, 133, 3)]
+    for ms, lo, hi in ((1.0, 0, 10), (25.0, 120, 255)):
+        fields = {t: {"u": np.full((26, 41), ms), "gust": np.full((26, 41), ms)} for t in times}
+        f = FakeFetcher([(RUN, 132, 90)], fields)
+        film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=100)
+        a = np.asarray(film.speed_layer(film.time_at(100)))[800:1200, 200:800, 3]
+        assert lo <= np.median(a) <= hi, ms

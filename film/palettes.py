@@ -1,8 +1,9 @@
-"""Pastel colourways for the film, one per film, rotating so two films in a row never share one.
+"""Night colourways for the film: a deep sea and land with pastel particles and rain glowing on them (Flood
+Forecast's look, softened). One per film, one per film, rotating so two films in a row never share one.
 
 Each is a whole palette: the sea (a soft gradient, top to bottom), the land, the coast line, a five-stop rain ramp
 (light to heavy) and a five-stop wind ramp (near-white in light air, coloured as the wind strengthens), and the ink for the words. The heavy end of each ramp is
-kept dark enough to read on the land (3:1), and the ink on the sea (4.5:1).
+kept bright enough to read on the land (3:1), and the ink on the sea (4.5:1).
 """
 
 from dataclasses import dataclass
@@ -25,29 +26,29 @@ class Palette:
 
 
 PALETTES = {p.name: p for p in [
-    Palette("sugared-almond", sea_top=(234, 196, 206), sea_bottom=(222, 186, 212), land=(255, 248, 240),
-            coast=(176, 120, 140),
-            rain=[(226, 214, 246), (200, 184, 240), (170, 150, 228), (138, 112, 208), (108, 78, 184)],
-            wind=[(255, 250, 246), (255, 226, 212), (244, 170, 140), (222, 112, 92), (176, 62, 76)],
-            ink=(84, 40, 62), muted=(140, 98, 116)),
-    Palette("sea-glass", sea_top=(176, 218, 208), sea_bottom=(160, 204, 214), land=(250, 250, 240),
-            coast=(96, 150, 142),
-            rain=[(208, 222, 232), (170, 192, 212), (132, 160, 190), (98, 128, 166), (66, 96, 140)],
-            wind=[(255, 255, 248), (255, 240, 196), (248, 200, 120), (232, 140, 70), (196, 90, 40)],
-            ink=(30, 70, 72), muted=(82, 120, 120)),
-    Palette("lavender-dusk", sea_top=(204, 192, 236), sea_bottom=(226, 196, 226), land=(252, 249, 252),
-            coast=(136, 118, 176),
-            rain=[(208, 220, 248), (176, 194, 242), (140, 164, 230), (104, 130, 212), (72, 96, 186)],
-            wind=[(255, 252, 255), (252, 226, 214), (244, 176, 164), (218, 112, 138), (170, 66, 112)],
-            ink=(58, 40, 90), muted=(116, 100, 146)),
-    Palette("powder-blue", sea_top=(178, 206, 238), sea_bottom=(196, 216, 242), land=(253, 253, 255),
-            coast=(96, 126, 178),
-            rain=[(204, 228, 240), (166, 208, 230), (120, 182, 216), (76, 150, 196), (40, 114, 170)],
-            wind=[(255, 255, 255), (250, 230, 214), (240, 170, 160), (214, 112, 140), (160, 70, 120)],
-            ink=(28, 44, 86), muted=(90, 106, 140)),
+    Palette("night-blue", sea_top=(26, 38, 72), sea_bottom=(36, 46, 88), land=(70, 84, 124),
+            coast=(164, 186, 228),
+            rain=[(64, 86, 140), (84, 106, 172), (118, 126, 204), (168, 136, 212), (226, 160, 222)],
+            wind=[(236, 240, 250), (236, 240, 250), (252, 228, 168), (250, 182, 150), (246, 140, 172)],
+            ink=(248, 242, 232), muted=(188, 198, 224)),
+    Palette("night-plum", sea_top=(44, 30, 62), sea_bottom=(56, 36, 76), land=(96, 76, 120),
+            coast=(214, 180, 224),
+            rain=[(92, 70, 132), (112, 86, 172), (142, 102, 204), (192, 122, 212), (238, 152, 212)],
+            wind=[(244, 238, 250), (244, 238, 250), (252, 226, 172), (250, 184, 160), (242, 142, 180)],
+            ink=(250, 242, 240), muted=(208, 190, 216)),
+    Palette("night-teal", sea_top=(16, 46, 56), sea_bottom=(22, 56, 68), land=(54, 90, 98),
+            coast=(150, 214, 206),
+            rain=[(40, 92, 124), (52, 112, 164), (92, 122, 204), (152, 132, 212), (222, 152, 222)],
+            wind=[(236, 250, 244), (236, 250, 244), (252, 234, 172), (250, 192, 152), (244, 146, 162)],
+            ink=(244, 248, 240), muted=(178, 212, 206)),
+    Palette("night-rose", sea_top=(54, 32, 50), sea_bottom=(68, 38, 58), land=(108, 78, 98),
+            coast=(234, 188, 204),
+            rain=[(92, 72, 122), (112, 92, 162), (142, 112, 204), (192, 132, 212), (240, 162, 212)],
+            wind=[(252, 242, 238), (252, 242, 238), (252, 228, 172), (250, 188, 152), (244, 154, 132)],
+            ink=(252, 244, 236), muted=(222, 198, 206)),
 ]}
 
-ORDER = ["sugared-almond", "sea-glass", "lavender-dusk", "powder-blue"]
+ORDER = ["night-blue", "night-plum", "night-teal", "night-rose"]
 
 
 def pick_palette(day: date) -> Palette:

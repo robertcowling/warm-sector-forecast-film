@@ -3,7 +3,7 @@
     python make_film.py OUTDIR                          film.mp4, cover.jpg, meta.json
     python make_film.py OUTDIR --sheet                  sheet.jpg: the same moment in every colourway
     python make_film.py OUTDIR --stills 2,7,12          stills at those seconds (film's own colourway)
-    python make_film.py OUTDIR --palette sea-glass      a colourway by name, not the day's rotation
+    python make_film.py OUTDIR --palette night-teal      a colourway by name, not the day's rotation
 """
 
 import argparse
@@ -27,7 +27,7 @@ def main(argv=None):
     ap.add_argument("--stills", default="")
     ap.add_argument("--audio", default="")
     ap.add_argument("--seconds", type=float, default=18.0)
-    ap.add_argument("--particles", type=int, default=8000)
+    ap.add_argument("--particles", type=int, default=9000)
     ap.add_argument("--cache", default="cache")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)

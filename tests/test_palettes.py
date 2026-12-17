@@ -4,7 +4,7 @@ from film.palettes import PALETTES, contrast, pick_palette
 
 
 def test_four_palettes_named():
-    assert set(PALETTES) == {"sugared-almond", "sea-glass", "lavender-dusk", "powder-blue"}
+    assert set(PALETTES) == {"night-blue", "night-plum", "night-teal", "night-rose"}
 
 
 def test_rotation_never_repeats_on_consecutive_films():
@@ -34,3 +34,11 @@ def test_ramps_have_five_stops():
 def test_contrast_is_wcag():
     assert round(contrast((0, 0, 0), (255, 255, 255)), 1) == 21.0
     assert contrast((10, 20, 30), (10, 20, 30)) == 1.0
+
+
+def test_night_ground_with_light_particles():
+    """Flood Forecast's look in pastels: a deep sea, pale light-wind particles that glow on it."""
+    for p in PALETTES.values():
+        assert sum(p.sea_top) < 240 and sum(p.sea_bottom) < 260, p.name
+        assert contrast(p.wind[0], p.sea_top) >= 7, p.name
+        assert contrast(p.land, p.sea_top) >= 1.4, p.name           # land reads apart from the sea

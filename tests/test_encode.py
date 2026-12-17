@@ -45,10 +45,10 @@ def test_encode_with_audio_fades_to_the_film_length(tmp_path):
 
 def test_meta_has_facts():
     f = FakeFetcher([(utc(2026, 12, 17, 0), 132, 90)])
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     m = facts(film)
     json.dumps(m)
-    assert m["palette"] == "sea-glass"
+    assert m["palette"] == "night-teal"
     assert len(m["gusts"]) == 3 and {"day", "mph", "place", "kind"} <= set(m["gusts"][0])
     assert m["days"] == ["2026-12-17", "2026-12-18", "2026-12-19"]
     assert m["deepest_low"]["hPa"] == 980
@@ -57,7 +57,7 @@ def test_meta_has_facts():
 
 def test_cover_has_a_big_title_inside_the_grid_crop():
     f = FakeFetcher([(utc(2026, 12, 17, 0), 132, 90)])
-    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["sea-glass"], fetch=f, particles=200)
+    film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     img, boxes = film.cover(film.S // 2)
     assert img.size == (1080, 1920)
     big = [b for b in boxes if b[3] - b[1] >= 100]
