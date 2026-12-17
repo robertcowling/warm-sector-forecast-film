@@ -48,9 +48,11 @@ COAST_LIFT = 0.10                       # how much the land is lifted above the 
 WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.10, 0.18, 0.26, 0.34]
 ISOBAR_ALPHA, COUNTY_ALPHA = 0.8, 0.55
 LABEL_X = (110, 520, 900)               # the columns where isobars carry their value
+SIGN_AT, DIM_AT, DIM_FULL = 4.0, 5.3, 0.7   # into the close (s): the sign-off arrives, the map dims (to this much)
+Y_SIGN = 1628                           # the sign-off's first line
 KEY_BAND_W = 600                        # the close's banded key
 Y_CAP = 1712                            # the day's caption, just above the key (below Instagram's line, Rob's choice)
-END, END_XF = 5.0, 30                   # the closing map of the period's total rain (s), and its cross-fade (frames)
+END, END_XF = 7.5, 30                   # the closing map of the period's total rain (s), and its cross-fade (frames)
 TOTAL_BANDS = [0, 5, 10, 20, 30, 50]    # the close: each county's average total, mm, in these bands (50 and over)
 PLACES = [("Aberdeen", -2.10, 57.15), ("Inverness", -4.22, 57.48), ("Edinburgh", -3.19, 55.95),
           ("Glasgow", -4.25, 55.86), ("Newcastle", -1.61, 54.97), ("Belfast", -5.93, 54.60),
@@ -157,15 +159,39 @@ class Film:
         """The forecast's own words leave over the first half of the close's cross-fade..."""
         return smooth(2 * (k - self.S) / END_XF) if k >= self.S else 0.0
 
+    def sign_q(self, k):
+        """The sign-off's arrival, SIGN_AT seconds into the close."""
+        return smooth((k - self.S - SIGN_AT * self.fps) / 24) if k >= self.S else 0.0
+
+    def dim_q(self, k):
+        """The map's gentle fade under the sign-off, from DIM_AT to the end."""
+        k0 = self.S + DIM_AT * self.fps
+        return smooth((k - k0) / max(1, self.n_frames - 1 - k0)) if k >= k0 else 0.0
+
+    def end_fade(self, k):
+        """Everything but the sign-off and the name leaves over the last half second."""
+        return smooth((k - (self.n_frames - 16)) / 15)
+
     def end_in(self, k):
         """...and the close's words arrive over the second, so the two never overlap."""
         return smooth(2 * (k - self.S) / END_XF - 1) if k >= self.S else 0.0
 
     def band_colours(self):
         """A colour per band: the palette's rain ramp stretched over the six, the driest a pale tint of the land."""
-        land, r = tuple(self.p.land), [tuple(c) for c in self.p.rain]
-        mix = lambda a, b, q: tuple(int(a[i] * (1 - q) + b[i] * q) for i in range(3))
-        return [land, mix(land, r[0], 0.5), r[0], r[2], r[3], r[4]]           # each band a clear step on
+        land, r = np.array(self.p.land, float), [np.array(c, float) for c in self.p.rain]
+        lum = lambda c: float(c @ [0.2126, 0.7152, 0.0722])
+        hues = [land, r[0], r[1], r[2], r[3], r[4]]
+        L0 = lum(land)
+        target = [L0, L0 + 25, L0 + 60, L0 + 95, L0 + 130, 238]                # a clear step brighter each band
+        out = []
+        for c, L in zip(hues, target):
+            c = c * (0.55 if c is not land else 1.0) + c.mean() * (0.45 if c is not land else 0.0) if False else c
+            sat = c - c.mean()
+            base = c.mean() + sat * 1.35                                       # a little richer than the rain
+            cur = lum(np.clip(base, 0, 255))
+            col = base + (L - cur)
+            out.append(tuple(int(v) for v in np.clip(col, 0, 255)))
+        return out
 
     def total_layer(self):
         """Each county filled with its band of average rain over the period; the sea left quiet."""
@@ -477,12 +503,17 @@ class Film:
         return (seq[j - 1], smooth(1 - 2 * q)) if q < 0.5 else (cur, smooth(2 * q - 1))
 
     def _credit(self):
-        return "warmsector.com  ·  ECMWF forecast, CC BY 4.0"
+        return "ECMWF forecast, CC BY 4.0"
+
+    def _corner(self, text, alpha):
+        """The data's credit, small in the bottom right corner (Rob's choice, under Instagram's buttons)."""
+        f = self.f_credit
+        return Word((self.W - 28 - f.getlength(text), self.H - 46), text, f, tuple(self.p.muted), alpha * 0.85, "credit")
 
     def _globe_credit(self):
         """The kicker over the globe: the satellite's credit while its clouds are shown."""
         if self.sat is not None and self.sat.frames():
-            return "warmsector.com  ·  Meteosat imagery, EUMETSAT"
+            return "Meteosat imagery, EUMETSAT"
         return self._credit()
 
     def _words(self, k):
@@ -492,7 +523,8 @@ class Film:
         g = self.gusts[i]
         out = []
         f = self.f_kicker
-        out.append(Word(((self.W - f.getlength(self._credit())) / 2, Y_KICKER), self._credit(), f, muted, 1, "kick"))
+        out.append(Word(((self.W - f.getlength("warmsector.com")) / 2, Y_KICKER), "warmsector.com", f, muted, 1, "kick"))
+        out.append(self._corner(self._credit(), 1 - self.end_fade(k)))
         f = self.f_title
         out.append(Word(((self.W - f.getlength(self.title)) / 2, Y_TITLE), self.title, f, ink, 1, "title"))
         for s, seq in enumerate(self.slot_seq):
@@ -513,6 +545,13 @@ class Film:
             cap, ca = self._fade_pair([self.captions()[d] for d in self.days_at], k)
             fc_ = self._fit_w(cap, GLOOCK, 40, 820)
             out.append(Word(((self.W - fc_.getlength(cap)) / 2, Y_CAP), cap, fc_, ink, ca * (1 - q), "cap"))
+        sq = self.sign_q(k)
+        if sq > 0:                             # the sign-off
+            lines = (["Whatever the weather does,", "have a brilliant weekend"] if self.fc.weekend else
+                     ["Whatever the weather does,", "have a brilliant few days"])
+            f = _font(GLOOCK, 56)
+            for j, line in enumerate(lines):
+                out.append(Word(((self.W - f.getlength(line)) / 2, Y_SIGN + j * 66), line, f, ink, sq, f"sign{j}"))
         if qi > 0:                             # the close: the period's rain added up
             mm, place = self.stats().wettest()
             head = "Rain, all weekend" if self.fc.weekend else "Rain, all told"
@@ -543,6 +582,9 @@ class Film:
             out.append(Word((bx, KEY_Y - 34), name, self.f_key, ink, a, tag))
             out.append(Word((bx, KEY_Y + 16), lo, self.f_keys, muted, a, tag + "lo"))
             out.append(Word((bx + KEY_W - self.f_keys.getlength(hi), KEY_Y + 16), hi, self.f_keys, muted, a, tag + "hi"))
+        e = self.end_fade(k)
+        if e > 0:
+            out = [w if w.slot.startswith(("sign", "kick")) else w._replace(alpha=w.alpha * (1 - e)) for w in out]
         return [w for w in out if w.text]
 
     def _fit_w(self, text, path, size, width):
@@ -567,7 +609,7 @@ class Film:
     def text_boxes(self, k, key=True):
         d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         return [tuple(int(v) for v in d.textbbox(w.xy, w.text, font=w.font)) for w in self._words(k)
-                if w.alpha > 0 and (key or not w.slot.startswith(("key", "cap")))]
+                if w.alpha > 0 and (key or not w.slot.startswith(("key", "cap", "credit", "sign")))]
 
     def _key(self, img):
         """The key's bars: rain as its own colour ramp, wind as the silver wash with streaks lengthening along it."""
@@ -613,12 +655,15 @@ class Film:
             for j, c in enumerate(self.band_colours()):
                 bd.rounded_rectangle([bx + seg * j + 2, KEY_Y - 2, bx + seg * (j + 1) - 2, KEY_Y + H + 2], 4,
                                      fill=c + (255,))
-        q = getattr(self, "_q", 0.0)
-        img.alpha_composite(self._key_img if q <= 0 else Image.blend(self._key_img, self._key_rain, q))
+        q, e = getattr(self, "_q", 0.0), getattr(self, "_e", 0.0)
+        key = self._key_img if q <= 0 else Image.blend(self._key_img, self._key_rain, q)
+        if e > 0:                                                        # gone with the last half second
+            key = Image.blend(key, Image.new("RGBA", key.size, (0, 0, 0, 0)), e)
+        img.alpha_composite(key)
 
     def _marks(self, k, img):
         """The timeline: a hairline across the days, ticks between them, filled up to a dot at now; and the key."""
-        self._q = self.end_q(k)
+        self._q, self._e = self.end_q(k), self.end_fade(k)
         self._key(img)
         ink = tuple(self.p.ink)
         y = Y_LINE
@@ -661,6 +706,10 @@ class Film:
             end.alpha_composite(self._coast)
             end.alpha_composite(self.place_layer())
             img = Image.blend(img, end, q)
+        dq = self.dim_q(k)
+        if dq > 0:                                      # a gentle fade under the sign-off
+            img = Image.blend(img, Image.new("RGBA", img.size, tuple(self.p.sea_top) + (255,)),
+                              DIM_FULL * dq + (1 - DIM_FULL) * self.end_fade(k))
         img.alpha_composite(self._veil)
         self._letter(img, [w for w in self._words(k) if w.alpha > 0.01], k)
         return img.convert("RGB")
@@ -776,11 +825,11 @@ class Film:
         out.alpha_composite(soft_blur(Image.fromarray(air), 2.5))
         out = self._flare(out, s, gx, gy, gr, hit)
         words = [w for w in self._words(0) if w.slot == "title"]
-        text = self._globe_credit()
         f = self.f_kicker
-        kick = Word(((self.W - f.getlength(text)) / 2, Y_KICKER), text, f, tuple(self.p.muted),
-                    1 - smooth((s - 0.62) / 0.16), "kick")             # gone before the map's own credit fades in
-        self._letter(out, [kick] + words if kick.alpha > 0.01 else words)
+        kick = Word(((self.W - f.getlength("warmsector.com")) / 2, Y_KICKER), "warmsector.com", f,
+                    tuple(self.p.muted), 1, "kick")
+        credit = self._corner(self._globe_credit(), 1 - smooth((s - 0.62) / 0.16))   # gone before the map's own
+        self._letter(out, [kick] + words + ([credit] if credit.alpha > 0.01 else []))
         return out.convert("RGB")
 
     # ── the sun ───────────────────────────────────────────────────────────────────────────────────

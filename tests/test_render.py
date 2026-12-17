@@ -19,7 +19,7 @@ def film3():
 
 
 def test_frame_size_and_count(film3):
-    assert film3.n_frames == 870                     # 24 s of forecast and the 5 s rain-total close
+    assert film3.n_frames == 945                     # 24 s of forecast and the 7.5 s close (rain total, sign-off)
     assert film3.frame(0).size == (1080, 1920)
 
 
