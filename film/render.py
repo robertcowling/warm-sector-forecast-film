@@ -39,7 +39,7 @@ X0, MAX_W = 60, 860
 Y_KICKER, Y_TITLE, Y_DAYS, Y_LINE, Y_NUM = 232, 256, 384, 436, 452
 LINE_W = 960                            # the timeline's length, shared equally by the days
 VEIL_TOP = (420, 560)
-WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.2, 0.32, 0.45, 0.58]
+WASH_MPH, WASH_A = [6, 15, 25, 35, 50], [0.0, 0.14, 0.24, 0.34, 0.44]
 ISOBAR_ALPHA, COUNTY_ALPHA = 0.8, 0.55
 LABEL_X = (110, 520, 900)               # the columns where isobars carry their value
 
@@ -92,11 +92,11 @@ class Film:
         names = [f"{d:%A}" for d in fc.days]
         self.slot_seq = [[(self.labels[k], True) if self.days_at[k] == s else (names[s], False)
                           for k in range(self.n_frames)] for s in range(n)]
-        # Windy's coloured ground: the wind speed as a wash, clear in calm air, cool as it freshens (warm colours go
-        # muddy on a night sea), rose only in a storm
-        sea, cool, rose = palette.sea_bottom, palette.coast, palette.wind[4]
+        # the wind lifts the sea towards a silvery tint of the coast colour (brighter where windier); rain keeps the
+        # only strong colour, so the two never blur together
+        sea, cool = palette.sea_bottom, palette.coast
         mix = lambda a, b, q: tuple(int(a[i] * (1 - q) + b[i] * q) for i in range(3))
-        self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.6), cool, mix(cool, rose, 0.5), rose], WASH_A))
+        self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.5), mix(sea, cool, 0.75), cool, mix(cool, (255, 255, 255), 0.4)], WASH_A))
         self._base = self._make_base()
         self._coast = self._make_coast()
         self._veil = self._make_veil()

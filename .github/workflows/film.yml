@@ -1,7 +1,10 @@
 name: film
 
 # The Warm Sector forecast film: every other day at 06:30 UTC (after ECMWF's 00Z run is on the bucket), or by hand.
-# Publishes film.mp4, cover.jpg and meta.json as a release. Any failure publishes nothing.
+# One job plans the film (start time, run, colourway); six free runners each render a sixth of the frames in
+# parallel, every one replaying the particles from the first frame so the sections join seamlessly; a last job
+# joins them, makes the cover and publishes film.mp4, cover.jpg and meta.json as a release. Any failure publishes
+# nothing.
 on:
   schedule:
     - cron: '30 6 */2 * *'
@@ -17,10 +20,17 @@ permissions:
 
 concurrency: film
 
+env:
+  PARTS: 6
+
 jobs:
-  film:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
+    outputs:
+      now: ${{ steps.plan.outputs.now }}
+      run: ${{ steps.plan.outputs.run }}
+      palette: ${{ steps.plan.outputs.palette }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,10 +39,58 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
-      - name: Render
+      - id: plan
         env:
           PALETTE: ${{ inputs.palette }}
-        run: python -u make_film.py out ${PALETTE:+--palette "$PALETTE"}
+        run: |
+          python make_film.py out --plan ${PALETTE:+--palette "$PALETTE"} > plan.json
+          cat plan.json
+          python -c "import json;p=json.load(open('plan.json'));[print(f'{k}={v}') for k,v in p.items()]" >> "$GITHUB_OUTPUT"
+
+  part:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: >
+          python -u make_film.py out --part ${{ matrix.part }}/${{ env.PARTS }}
+          --now "${{ needs.plan.outputs.now }}" --run "${{ needs.plan.outputs.run }}"
+          --palette "${{ needs.plan.outputs.palette }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: out/part-${{ matrix.part }}.mp4
+          retention-days: 1
+
+  finish:
+    needs: [plan, part]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+      - run: >
+          python -u make_film.py out --finish parts
+          --now "${{ needs.plan.outputs.now }}" --run "${{ needs.plan.outputs.run }}"
+          --palette "${{ needs.plan.outputs.palette }}"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,4 +103,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add last_run.txt
           git commit -m "Film $TAG"
+          git pull --rebase -q
           git push

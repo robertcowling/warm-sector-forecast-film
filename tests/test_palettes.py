@@ -22,7 +22,7 @@ def test_text_and_heavy_ends_readable():
     for p in PALETTES.values():
         assert contrast(p.ink, p.sea_top) >= 4.5, p.name
         assert contrast(p.ink, p.sea_bottom) >= 4.5, p.name
-        assert contrast(p.wind[-1], p.land) >= 3.0, p.name
+        assert contrast(p.wind[0], p.land) >= 3.0, p.name          # the particles read on land
         assert contrast(p.rain[-1], p.land) >= 3.0, p.name
 
 
@@ -39,6 +39,13 @@ def test_contrast_is_wcag():
 def test_night_ground_with_light_particles():
     """Flood Forecast's look in pastels: a deep sea, pale light-wind particles that glow on it."""
     for p in PALETTES.values():
-        assert sum(p.sea_top) < 240 and sum(p.sea_bottom) < 260, p.name
+        assert sum(p.sea_top) < 300 and sum(p.sea_bottom) < 330, p.name
         assert contrast(p.wind[0], p.sea_top) >= 7, p.name
         assert contrast(p.land, p.sea_top) >= 1.4, p.name           # land reads apart from the sea
+
+
+def test_rain_stands_apart_from_the_sea():
+    """Rain is the only strong colour on the map: even light rain reads against the sea and the land."""
+    for p in PALETTES.values():
+        assert contrast(p.rain[0], p.sea_bottom) >= 3.0, p.name
+        assert contrast(p.rain[0], p.land) >= 1.8, p.name

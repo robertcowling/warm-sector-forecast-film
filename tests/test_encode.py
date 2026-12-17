@@ -62,3 +62,16 @@ def test_cover_has_a_big_title_inside_the_grid_crop():
     assert img.size == (1080, 1920)
     big = [b for b in boxes if b[3] - b[1] >= 100]
     assert big and all(240 <= b[1] and b[3] <= 1680 for b in big)
+
+
+def test_sections_join_into_one_film(tmp_path):
+    from film.encode import join
+    parts = []
+    for i in range(3):
+        p = str(tmp_path / f"part-{i}.mp4")
+        encode((Image.fromarray(np.full((1920, 1080, 3), 40 * i, np.uint8)) for _ in range(20)), p, fps=30)
+        parts.append(p)
+    out = str(tmp_path / "film.mp4")
+    join(parts, out)
+    meta = _probe(out)
+    assert abs(meta["duration"] - 2.0) < 0.1

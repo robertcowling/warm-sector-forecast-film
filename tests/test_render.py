@@ -128,9 +128,20 @@ def test_bright_day_matches_the_gust_day(film3):
 def test_speed_wash_rises_with_wind():
     """Windy's coloured ground: the wind speed as a soft wash, clear in calm air, strongest in a storm."""
     times = [RUN + timedelta(hours=h) for h in range(3, 133, 3)]
-    for ms, lo, hi in ((1.0, 0, 10), (25.0, 120, 255)):
+    for ms, lo, hi in ((1.0, 0, 10), (25.0, 90, 255)):
         fields = {t: {"u": np.full((26, 41), ms), "gust": np.full((26, 41), ms)} for t in times}
         f = FakeFetcher([(RUN, 132, 90)], fields)
         film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=100)
         a = np.asarray(film.speed_layer(film.time_at(100)))[800:1200, 200:800, 3]
         assert lo <= np.median(a) <= hi, ms
+
+
+def test_a_section_starts_exactly_where_the_long_render_is():
+    """Parallel runners each render a section: a fresh film jumping to frame k draws the very same picture."""
+    f = FakeFetcher([(RUN, 132, 90)])
+    fc = load_forecast(f, utc(2026, 12, 17, 6, 20))
+    a = Film(fc, PALETTES["night-teal"], fetch=f, particles=400)
+    for k in range(0, 15):
+        a.particle_layer(k)
+    b = Film(fc, PALETTES["night-teal"], fetch=f, particles=400)
+    assert np.array_equal(np.asarray(a.frame(15)), np.asarray(b.frame(15)))

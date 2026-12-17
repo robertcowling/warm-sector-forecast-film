@@ -258,7 +258,7 @@ def _cover(wrun, need_from):
     return t
 
 
-def load_forecast(f, now: datetime, days: int = 3) -> Forecast:
+def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = None) -> Forecast:
     start = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     skip = 1 if _day_end(start, 1) - start < timedelta(hours=6) else 0   # too little of today left: begin tomorrow
     first = _floor3(start)
@@ -267,6 +267,8 @@ def load_forecast(f, now: datetime, days: int = 3) -> Forecast:
     wind_runs = {w["run_ts"]: w for w in wm.get("runs") or []}
     runs = sorted((r for r in em.get("runs") or [] if r.get("mslp_centres") and r.get("mslp_grid")
                    and r["run_ts"] in wind_runs), key=lambda r: r["run_ts"], reverse=True)
+    if run_time is not None:                      # parallel runners all use the run the first one chose
+        runs = [r for r in runs if _ts(r["run_ts"]) == run_time]
     covers = [(r, _cover(wind_runs[r["run_ts"]], first)) for r in runs]
     covers = [(r, c) for r, c in covers if c is not None]
     if not covers:

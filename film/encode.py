@@ -65,6 +65,23 @@ def encode(frames, path, fps=30, audio=None, crf=20):
     return n
 
 
+def join(parts, path, audio=None, seconds=None):
+    """Sections rendered on separate runners, joined end to end without re-encoding (all share one encoding);
+    the audio, if any, laid over the whole."""
+    with tempfile.TemporaryDirectory() as tmp:
+        lst = os.path.join(tmp, "parts.txt")
+        with open(lst, "w", encoding="utf8") as fh:
+            for p in parts:
+                fh.write(f"file '{os.path.abspath(p)}'\n")
+        video = os.path.join(tmp, "video.mp4") if audio else path
+        subprocess.run([_ffmpeg(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
+                        "-movflags", "+faststart", video], check=True)
+        if audio:
+            ins, outs = _audio_args(audio, seconds)
+            subprocess.run([_ffmpeg(), "-v", "error", "-y", "-i", video, *ins, "-c:v", "copy", *outs,
+                            "-movflags", "+faststart", path], check=True)
+
+
 def shrink(path, crf):
     """Re-encode an MP4 more coarsely in place (audio copied)."""
     tmp = path + ".tmp.mp4"
@@ -90,6 +107,36 @@ def facts(film):
         "deepest_low": low,
         "seconds": round(film.n_frames / film.fps, 2),
     }
+
+
+def write_part(film, out, i, n, crf=20, progress=print):
+    """Section i of n (frames split evenly) as out/part-i.mp4."""
+    os.makedirs(out, exist_ok=True)
+    k0, k1 = film.n_frames * i // n, film.n_frames * (i + 1) // n
+
+    def frames():
+        for k in range(k0, k1):
+            if (k - k0) % 30 == 0:
+                progress(f"  frame {k} ({k0}-{k1 - 1})")
+            yield film.frame(k)
+    encode(frames(), os.path.join(out, f"part-{i}.mp4"), fps=film.fps, crf=crf)
+    return 0
+
+
+def finish(film, out, parts, audio=None, crf=20, progress=print):
+    """Join the sections into film.mp4 (under 20 MB), then cover.jpg and meta.json."""
+    path = os.path.join(out, "film.mp4")
+    join(parts, path, audio=audio, seconds=film.n_frames / film.fps)
+    while os.path.getsize(path) >= MAX_BYTES and crf < 35:
+        crf += 3
+        progress(f"  {os.path.getsize(path) / 1e6:.1f} MB: again at crf {crf}")
+        shrink(path, crf)
+    img, _ = film.cover(film.best_frame())
+    img.save(os.path.join(out, "cover.jpg"), quality=92)
+    with open(os.path.join(out, "meta.json"), "w", encoding="utf8") as fh:
+        json.dump(facts(film), fh, indent=1)
+    progress(f"{path}: {os.path.getsize(path) / 1e6:.1f} MB")
+    return 0
 
 
 def write_outputs(film, out, audio=None, crf=20, progress=print):

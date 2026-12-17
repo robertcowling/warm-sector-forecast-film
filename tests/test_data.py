@@ -152,3 +152,13 @@ def test_late_start_counts_days_from_tomorrow():
     assert fc.start == utc(2026, 12, 17, 22)
     assert fc.days == [date(2026, 12, 18), date(2026, 12, 19), date(2026, 12, 20)]
     assert fc.end == utc(2026, 12, 21, 0)
+
+
+def test_a_pinned_run_is_used_even_when_a_newer_one_arrives():
+    from tests.fake_bucket import FakeFetcher, utc
+    from film.data import load_forecast
+    old, new = utc(2026, 12, 17, 0), utc(2026, 12, 17, 6)
+    f = FakeFetcher([(new, 132, 132), (old, 132, 132)])
+    now = utc(2026, 12, 17, 9, 20)
+    assert load_forecast(f, now).run_time == new
+    assert load_forecast(f, now, run_time=old).run_time == old

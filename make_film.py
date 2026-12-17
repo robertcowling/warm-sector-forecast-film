@@ -7,6 +7,8 @@
 """
 
 import argparse
+import glob
+import json
 import os
 import sys
 import time
@@ -29,16 +31,22 @@ def main(argv=None):
     ap.add_argument("--seconds", type=float, default=18.0)
     ap.add_argument("--particles", type=int, default=9000)
     ap.add_argument("--cache", default="cache")
+    ap.add_argument("--plan", action="store_true", help="print the film's start time, run and colourway as JSON")
+    ap.add_argument("--now", default="", help="the planned start time (ISO), so every runner makes the same film")
+    ap.add_argument("--run", default="", help="the planned ECMWF run (ISO)")
+    ap.add_argument("--part", default="", help="render section i of n frames, e.g. 2/6, to OUT/part-2.mp4")
+    ap.add_argument("--finish", default="", help="join these sections (a folder of part-*.mp4) and write the cover")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
-    now = datetime.now(timezone.utc)
+    now = datetime.fromisoformat(a.now) if a.now else datetime.now(timezone.utc)
     fetch = Fetcher(cache_dir=a.cache or None)
     try:
-        fc = load_forecast(fetch, now)
+        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None)
     except DataError as e:
         print(f"no film: {e}", file=sys.stderr)
         return 2
-    print(f"run {fc.run_label}; {fc.start:%a %H:%M} to {fc.end:%a %H:%M} UTC; days {[str(d) for d in fc.days]}")
+    print(f"run {fc.run_label}; {fc.start:%a %H:%M} to {fc.end:%a %H:%M} UTC; days {[str(d) for d in fc.days]}",
+          file=sys.stderr)
     palette = PALETTES[a.palette] if a.palette else pick_palette(now.astimezone(LONDON).date())
 
     if a.sheet:
@@ -61,7 +69,20 @@ def main(argv=None):
         print(os.path.join(a.out, "sheet.jpg"))
         return 0
 
+    if a.plan:
+        print(json.dumps({"now": now.isoformat(), "run": fc.run_time.isoformat(), "palette": palette.name}))
+        return 0
     film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles)
+    if a.part:
+        from film.encode import write_part
+        i, n = (int(v) for v in a.part.split("/"))
+        return write_part(film, a.out, i, n)
+    if a.finish:
+        from film.encode import finish
+        parts = sorted(glob.glob(os.path.join(a.finish, "**", "part-*.mp4"), recursive=True),
+                       key=lambda p: int(os.path.basename(p)[5:-4]))
+        print(f"joining {len(parts)} sections")
+        return finish(film, a.out, parts, audio=a.audio or None)
     if a.stills:
         for s in a.stills.split(","):
             k = min(film.n_frames - 1, int(round(float(s) * film.fps)))
