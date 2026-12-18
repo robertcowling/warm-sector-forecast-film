@@ -64,14 +64,14 @@ def test_calm_film_still_has_moving_particles():
 
 
 def test_isobars_are_labelled_with_their_pressure():
-    """A pressure field falling 1 hPa per degree north: labels are multiples of 4 hPa, clear of the words, over sea."""
+    """A pressure field falling 1 hPa per degree north (the tighter map holds fewer): labels are multiples of 4 hPa, clear of the words, over sea."""
     times = [RUN + timedelta(hours=h) for h in range(1, 133)]
     lat = np.linspace(65.0, 40.0, 26)[:, None] * np.ones((1, 41))
     fields = {t: {"mslp": 1060.0 - lat} for t in times}
     f = FakeFetcher([(RUN, 132, 90)], fields)
     film = Film(load_forecast(f, utc(2026, 12, 17, 6, 20)), PALETTES["night-teal"], fetch=f, particles=200)
     labels = film.isobar_labels(film.time_at(100))
-    assert len(labels) >= 4
+    assert len(labels) >= 3
     land = film.box.land_mask()
     for x, y, text, _a in labels:
         assert int(text) % 4 == 0
