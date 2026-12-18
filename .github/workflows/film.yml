@@ -26,6 +26,10 @@ on:
         description: "The Last Christmas shopping weekend film"
         type: boolean
         default: false
+      saturday:
+        description: "Start on Saturday: drop the Friday (17 s of forecast instead of 24)"
+        type: boolean
+        default: false
       rough:
         description: "A rough, quick preview"
         type: boolean
@@ -72,10 +76,12 @@ jobs:
           RUN: ${{ inputs.run }}
           SHOPPING: ${{ inputs.shopping }}
           ROUGH: ${{ inputs.rough }}
+          SAT: ${{ inputs.saturday }}
           PARTS: ${{ inputs.parts }}
         run: |
           FLAGS="--weekend"
           [ "$SHOPPING" = "true" ] && FLAGS="--weekend --shopping"
+          [ "$SAT" = "true" ] && FLAGS="$FLAGS --sat --seconds 17"
           if [ "$ROUGH" = "true" ]; then FLAGS="$FLAGS --stride 4 --scale 0.5"; N="${PARTS:-12}"; else N="${PARTS:-18}"; fi
           python make_film.py out $FLAGS --plan ${PALETTE:+--palette "$PALETTE"} ${RUN:+--run "$RUN"} > plan.json
           cat plan.json

@@ -284,14 +284,16 @@ def _cover(wrun, need_from):
     return t
 
 
-def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = None, weekend: bool = False) -> Forecast:
+def load_forecast(f, now: datetime, days: int = 3, run_time: datetime | None = None, weekend: bool = False,
+                  from_saturday: bool = False) -> Forecast:
     start = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     skip = 1 if _day_end(start, 1) - start < timedelta(hours=6) else 0   # too little of today left: begin tomorrow
     if weekend:                                   # the coming Friday to Sunday (this one's rest, made at the weekend)
         today = start.astimezone(LONDON).date()
         fri = today + timedelta(days=(4 - today.weekday()) % 7) if today.weekday() <= 4 else \
             today - timedelta(days=today.weekday() - 4)
-        start = max(start, datetime(fri.year, fri.month, fri.day, tzinfo=LONDON).astimezone(timezone.utc))
+        first_day = fri + timedelta(days=1) if from_saturday else fri       # a late film drops the Friday
+        start = max(start, datetime(first_day.year, first_day.month, first_day.day, tzinfo=LONDON).astimezone(timezone.utc))
         skip = 0
         days = (fri + timedelta(days=2) - start.astimezone(LONDON).date()).days + 1
     first = _floor3(start)

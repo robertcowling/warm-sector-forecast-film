@@ -35,6 +35,7 @@ def main(argv=None):
     ap.add_argument("--shopping", action="store_true", help="Last Christmas shopping weekend: paper look, city dry windows")
     ap.add_argument("--stride", type=int, default=1, help="a rough render: every nth frame, played back to the same length")
     ap.add_argument("--scale", type=float, default=1.0, help="a rough render: frames shrunk by this")
+    ap.add_argument("--sat", action="store_true", help="start on Saturday (Friday is over by the time it is posted)")
     ap.add_argument("--plan", action="store_true", help="print the film's start time, run and colourway as JSON")
     ap.add_argument("--now", default="", help="the planned start time (ISO), so every runner makes the same film")
     ap.add_argument("--run", default="", help="the planned ECMWF run (ISO)")
@@ -45,7 +46,7 @@ def main(argv=None):
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(timezone.utc)
     fetch = Fetcher(cache_dir=a.cache or None)
     try:
-        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None, weekend=a.weekend or a.shopping)
+        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None, weekend=a.weekend or a.shopping, from_saturday=a.sat)
     except DataError as e:
         print(f"no film: {e}", file=sys.stderr)
         return 2
