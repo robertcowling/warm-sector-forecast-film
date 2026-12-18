@@ -592,7 +592,7 @@ class Film:
             out.append(Word(((self.W - fc_.getlength(cap)) / 2, Y_CAP), cap, fc_, ink, ca * (1 - q), "cap"))
         sq = self.sign_q(k)
         if sq > 0:                             # the sign-off
-            lines = (["Whatever the weather does,", "have a brilliant weekend"] if self.fc.weekend else
+            lines = ((["Whatever the weather does,", "happy Christmas shopping"] if self.shopping else ["Whatever the weather does,", "have a brilliant weekend"]) if self.fc.weekend else
                      ["Whatever the weather does,", "have a brilliant few days"])
             f = _font(GLOOCK, 56)
             for j, line in enumerate(lines):
