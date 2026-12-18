@@ -50,11 +50,12 @@ PALETTES = {p.name: p for p in [
 
 
 PALETTES["paper"] = Palette(
-    # Warm Sector's paper look, as in "When the rain arrived": cream paper, navy ink, the sunrise-to-blue hues
-    "paper", sea_top=(228, 237, 246), sea_bottom=(216, 229, 242), land=(248, 243, 233), coast=(74, 90, 114),
-    rain=[(104, 176, 232), (118, 146, 222), (176, 116, 200), (232, 108, 132), (222, 96, 52)],
-    wind=[(112, 126, 146), (112, 126, 146), (196, 112, 70), (212, 78, 98), (146, 66, 150)],
-    ink=(27, 38, 49), muted=(96, 106, 120))
+    # Warm Sector's paper look: a rose-pink sea round cream land, a plum coast and ink, rain in sea-glass teal
+    # through cobalt to indigo (the colours the pink sea does not have), wind in deep plum
+    "paper", sea_top=(247, 212, 224), sea_bottom=(240, 198, 214), land=(255, 251, 245), coast=(104, 44, 92),
+    rain=[(64, 196, 190), (38, 150, 206), (44, 96, 204), (84, 62, 186), (50, 24, 120)],
+    wind=[(120, 40, 112), (120, 40, 112), (196, 70, 70), (212, 60, 98), (146, 40, 140)],
+    ink=(56, 24, 50), muted=(128, 80, 116))
 
 ORDER = ["night-blue", "night-plum", "night-teal", "night-rose"]
 

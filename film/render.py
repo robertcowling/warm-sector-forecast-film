@@ -394,7 +394,7 @@ class Film:
         """(mm/h stops, opacity): the paper colourways keep drizzle faint so the sea stays clean, and let rain
         read in strong colour from about half a millimetre."""
         if self.light:
-            return [0.05, 0.4, 1.0, 3.0, 8.0], [0.0, 0.34, 0.66, 0.84, 0.94]
+            return [0.05, 0.3, 1.0, 3.0, 8.0], [0.0, 0.5, 0.78, 0.92, 0.98]
         return RAIN_A_MM, RAIN_A
 
     # ── isobars ───────────────────────────────────────────────────────────────────────────────────
@@ -491,7 +491,7 @@ class Film:
             u, v = self._wind_at(self.time_at(self._fk))
             self._flow.step(*wind_px(u, v))
         u, v = self._wind_at(self.time_at(k))
-        return self._flow.draw(np.hypot(u, v) * MS_MPH, tuple(self.p.wind[0]))
+        return self._flow.draw(np.hypot(u, v) * MS_MPH, tuple(self.p.wind[0]), alpha=1.0 if self.light else 0.8)
 
     def label_layer(self, t):
         layer = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
@@ -822,7 +822,7 @@ class Film:
         landc = np.array(self.p.land, np.float32)
         if self.light:                                          # a pastel earth that bleaches to the paper map as it lands
             g = smooth((s - 0.5) / 0.45)
-            sea = np.array((182, 208, 242), np.float32) * (1 - g) + sea * g
+            sea = np.array((236, 196, 222), np.float32) * (1 - g) + sea * g
             landc = np.array((252, 242, 226), np.float32) * (1 - g) + landc * g
         earth = sea * (1 - land[..., None]) + landc * land[..., None]
         k = 1 - smooth((s - 0.45) / 0.45)                     # Blue Marble's relief, gone before the map takes over
@@ -878,7 +878,7 @@ class Film:
         gr = math.sqrt(hit.sum() / math.pi) if len(xs) else 0.0
         yy, xx = np.mgrid[0:self.H, 0:self.W].astype(np.float32)
         lit = np.clip(0.5 + 0.8 * ((gx - xx) * 0.7071 + (gy - yy) * 0.7071) / max(gr, 1.0), 0, 1) ** 1.6
-        base = np.array((214, 224, 255) if self.light else self.p.coast, np.float32)
+        base = np.array((255, 214, 232) if self.light else self.p.coast, np.float32)
         bright = np.array((255, 238, 214), np.float32) if self.light else base * 0.4 + 255 * 0.6
         air = np.zeros((self.H, self.W, 4), np.uint8)
         air[..., :3] = (base * (1 - lit[..., None]) + bright * lit[..., None]).astype(np.uint8)
@@ -906,7 +906,7 @@ class Film:
         sx, sy = gx - gr * 0.7071 * 1.015, gy - gr * 0.7071 * 1.015            # just behind the upper-left limb
         sx, sy = sx - 40 * s, sy - 40 * s
         warm = np.array(self.p.wind[2], np.float32) * 0.5 + 255 * 0.5
-        cool = np.array((206, 222, 255) if self.light else np.array(self.p.coast) * 0.6 + 255 * 0.4, np.float32)
+        cool = np.array((255, 226, 236) if self.light else np.array(self.p.coast) * 0.6 + 255 * 0.4, np.float32)
         H, W = self.H, self.W
         yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
         rr = np.hypot(xx - sx, yy - sy)
