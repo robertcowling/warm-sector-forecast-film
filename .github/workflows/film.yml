@@ -1,8 +1,11 @@
 name: film
 
 # The Warm Sector forecast film, "Your weekend forecast": Fridays at 06:30 UTC from the 00Z ECMWF run (its gusts
-# reach 90 h, so Friday's run is the first to cover the whole of Sunday), ready to post that morning; or by hand.
-# One job plans the film (start time, run, colourway); six free runners each render a sixth of the frames in
+# reach 90 h, so Friday's run is the first to cover the whole of Sunday), ready to post that morning; or by hand,
+# with choices: shopping (the light "Last Christmas shopping weekend" film, with each big city's best dry hours),
+# rough (every 4th frame at half size on 12 runners: a quick look before the real thing), parts (how many runners
+# share the frames: 18 by default, GitHub runs up to 20 at once on a public repository) and tests.
+# One job plans the film (start time, run, colourway); the runners each render their share of the frames in
 # parallel, every one replaying the particles from the first frame so the sections join seamlessly; a last job
 # joins them, makes the cover and publishes film.mp4, cover.jpg and meta.json as a release. Any failure publishes
 # nothing.
@@ -19,14 +22,27 @@ on:
         description: "ECMWF run to use, ISO (blank: the latest with gusts)"
         required: false
         default: ''
+      shopping:
+        description: "The Last Christmas shopping weekend film"
+        type: boolean
+        default: false
+      rough:
+        description: "A rough, quick preview"
+        type: boolean
+        default: false
+      parts:
+        description: "Runners to share the frames (blank: 18, or 12 for a rough)"
+        required: false
+        default: ''
+      tests:
+        description: "Run the test suite first"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 concurrency: film
-
-env:
-  PARTS: 6
 
 jobs:
   plan:
@@ -36,6 +52,10 @@ jobs:
       now: ${{ steps.plan.outputs.now }}
       run: ${{ steps.plan.outputs.run }}
       palette: ${{ steps.plan.outputs.palette }}
+      flags: ${{ steps.plan.outputs.flags }}
+      parts: ${{ steps.plan.outputs.parts }}
+      n: ${{ steps.plan.outputs.n }}
+      rough: ${{ steps.plan.outputs.rough }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,15 +63,27 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q
+      - name: Tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.tests }}
+        run: python -m pytest -q
       - id: plan
         env:
           PALETTE: ${{ inputs.palette }}
           RUN: ${{ inputs.run }}
+          SHOPPING: ${{ inputs.shopping }}
+          ROUGH: ${{ inputs.rough }}
+          PARTS: ${{ inputs.parts }}
         run: |
-          python make_film.py out --weekend --plan ${PALETTE:+--palette "$PALETTE"} ${RUN:+--run "$RUN"} > plan.json
+          FLAGS="--weekend"
+          [ "$SHOPPING" = "true" ] && FLAGS="--weekend --shopping"
+          if [ "$ROUGH" = "true" ]; then FLAGS="$FLAGS --stride 4 --scale 0.5"; N="${PARTS:-12}"; else N="${PARTS:-18}"; fi
+          python make_film.py out $FLAGS --plan ${PALETTE:+--palette "$PALETTE"} ${RUN:+--run "$RUN"} > plan.json
           cat plan.json
           python -c "import json;p=json.load(open('plan.json'));[print(f'{k}={v}') for k,v in p.items()]" >> "$GITHUB_OUTPUT"
+          echo "flags=$FLAGS" >> "$GITHUB_OUTPUT"
+          echo "n=$N" >> "$GITHUB_OUTPUT"
+          echo "rough=${ROUGH:-false}" >> "$GITHUB_OUTPUT"
+          python -c "import json;print('parts=' + json.dumps(list(range($N))))" >> "$GITHUB_OUTPUT"
 
   part:
     needs: plan
@@ -59,8 +91,9 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: true
+      max-parallel: 20
       matrix:
-        part: [0, 1, 2, 3, 4, 5]
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -69,7 +102,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: >
-          python -u make_film.py out --weekend --part ${{ matrix.part }}/${{ env.PARTS }}
+          python -u make_film.py out ${{ needs.plan.outputs.flags }} --part ${{ matrix.part }}/${{ needs.plan.outputs.n }}
           --now "${{ needs.plan.outputs.now }}" --run "${{ needs.plan.outputs.run }}"
           --palette "${{ needs.plan.outputs.palette }}"
       - uses: actions/upload-artifact@v4
@@ -94,16 +127,25 @@ jobs:
           pattern: part-*
           path: parts
       - run: >
-          python -u make_film.py out --weekend --finish parts
+          python -u make_film.py out ${{ needs.plan.outputs.flags }} --finish parts
           --now "${{ needs.plan.outputs.now }}" --run "${{ needs.plan.outputs.run }}"
           --palette "${{ needs.plan.outputs.palette }}"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          ROUGH: ${{ needs.plan.outputs.rough }}
+          FLAGS: ${{ needs.plan.outputs.flags }}
         run: |
-          TAG="film-$(date -u +%Y-%m-%d-%H%M)"
+          KIND=film
+          case "$FLAGS" in *--shopping*) KIND=shopping;; esac
           python scripts/release_notes.py out/meta.json > notes.md
+          if [ "$ROUGH" = "true" ]; then
+            gh release create "rough-$KIND-$(date -u +%Y-%m-%d-%H%M)" out/film.mp4 out/cover.jpg out/meta.json --prerelease --title "Rough: $(head -1 notes.md)" --notes-file notes.md
+            exit 0
+          fi
+          TAG="$KIND-$(date -u +%Y-%m-%d-%H%M)"
           gh release create "$TAG" out/film.mp4 out/cover.jpg out/meta.json --title "$(head -1 notes.md)" --notes-file notes.md
+          [ "$KIND" = "film" ] || exit 0
           echo "$TAG $(python -c "import json;print(json.load(open('out/meta.json'))['run'])")" > last_run.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

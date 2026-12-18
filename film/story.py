@@ -5,6 +5,7 @@ Captions say only what the fields show: how much of the UK gets rain and when (s
 showers, dry), which side it comes from or leaves by, a word for the day's strongest gust, and a deep low's side of
 the country at midday."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta
 
 import numpy as np
@@ -15,6 +16,15 @@ from .geo import county_grid, merc
 
 WET_MM = 0.2                       # mm/h that counts as raining
 UK_LON, UK_LAT = -3.0, 54.5        # the middle of the country, for "from the west", "a low to the south"
+
+# the shopping version: the big cities (name, lon, lat, side the label sits), in the order a voice-over lists them
+CITIES = [("London", -0.13, 51.51, "R"), ("Birmingham", -1.90, 52.48, "R"), ("Manchester", -2.24, 53.48, "L"),
+          ("Glasgow", -4.25, 55.86, "L"), ("Leeds", -1.55, 53.80, "R"), ("Edinburgh", -3.19, 55.95, "R"),
+          ("Newcastle", -1.61, 54.97, "R"), ("Cardiff", -3.18, 51.48, "L"), ("Bristol", -2.59, 51.45, "R"),
+          ("Belfast", -5.93, 54.60, "L"), ("Plymouth", -4.14, 50.37, "L")]
+SHOP = (9, 18)                      # the hours (local) the shoppers are out: 9am to 6pm
+SPAN = 3                            # the driest stretch worth naming: three hours
+DRY_MM = 0.15                       # mm/h under which a place counts as dry
 
 
 def _sample(arr, canvas, lon, lat):
@@ -36,10 +46,14 @@ class RainStats:
         self.hours, self.land = [], []                 # [(valid, mm/h at each land point)]
         self.total = np.zeros(grid_lon.shape, np.float32)
         self.land_total = np.zeros(self.lon.shape, np.float32)
-        for valid, url, canvas in fc.rain:
-            if not (fc.start <= valid <= fc.end):
-                continue
-            b = fetch.bytes(url)
+        self.city_mm = []                              # [mm/h at each city, in CITIES order], one row per hour
+        cl = np.array([c[1] for c in CITIES])
+        ca = np.array([c[2] for c in CITIES])
+        around = [(0, 0), (0.12, 0), (-0.12, 0), (0, 0.08), (0, -0.08)]    # a town is more than one grid point
+        wanted = [r for r in fc.rain if fc.start <= r[0] <= fc.end]
+        with ThreadPoolExecutor(8) as pool:
+            blobs = list(pool.map(lambda r: fetch.bytes(r[1]), wanted))
+        for (valid, url, canvas), b in zip(wanted, blobs):
             if b is None:
                 continue
             arr = decode_val(b)
@@ -48,6 +62,7 @@ class RainStats:
             self.land.append(v)
             self.total += _sample(arr, canvas, grid_lon, grid_lat)
             self.land_total += v
+            self.city_mm.append(np.mean([_sample(arr, canvas, cl + dx, ca + dy) for dx, dy in around], axis=0))
 
     def county_totals(self):
         """{county index: the period's rain averaged over the county, mm}."""
@@ -141,3 +156,84 @@ def day_captions(stats, gusts, paths, days):
         rain = rain_phrase([stats.hours[i] for i in idx], [stats.land[i] for i in idx], stats.lon, stats.lat)
         out.append(caption(rain, wind_word(g.mph), low_phrase(paths, d)))
     return out
+
+
+# ── the shopping version: the best hours to be out, city by city ─────────────────────────────────────────────────
+
+
+def _hour12(h):
+    return str((h - 1) % 12 + 1)
+
+
+def shop_hours(stats, day):
+    """{local hour: [mm/h at each city]} for the shopping hours of `day`."""
+    out = {}
+    for t, row in zip(stats.hours, stats.city_mm):
+        loc = t.astimezone(LONDON)
+        if loc.date() == day and SHOP[0] <= loc.hour < SHOP[1]:
+            out[loc.hour] = row
+    return out
+
+
+def city_windows(stats, day):
+    """[(label, spoken, kind)] for each city: its driest three hours of the shopping day ('10-1', 'ten till one'),
+    or 'dry' when the whole shopping day is dry there, or 'wet' when even its best three hours are."""
+    hrs = shop_hours(stats, day)
+    out = []
+    for i, _ in enumerate(CITIES):
+        mm = {h: float(r[i]) for h, r in hrs.items()}
+        if len(mm) < SPAN + 1:
+            out.append(("", "", "none"))
+            continue
+        total = sum(mm.values())
+        starts = sorted(h for h in mm if all(h + j in mm for j in range(SPAN)))
+        sums = {h: sum(mm[h + j] for j in range(SPAN)) for h in starts}
+        best = min(starts, key=lambda h: (round(sums[h], 2), h))
+        if total < 0.6:
+            out.append(("dry", "dry all day", "dry"))
+        elif sums[best] > 2.5:
+            out.append(("wet", "wet, so take a brolly", "wet"))
+        else:
+            h0, h1 = best, best + SPAN
+            out.append((f"{_hour12(h0)}-{_hour12(h1)}", f"{SAY[h0 % 12 or 12]} till {SAY[h1 % 12 or 12]}", "window"))
+    return out
+
+
+SAY = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine",
+       10: "ten", 11: "eleven", 12: "twelve"}
+
+
+def best_time(stats, day):
+    """The stretch of the shopping day when most cities are dry, as ('on-screen', 'spoken'), or a plain verdict."""
+    hrs = shop_hours(stats, day)
+    n = len(CITIES)
+    if len(hrs) < SPAN + 1:
+        return "", ""
+    dry = {h: int((r < DRY_MM).sum()) for h, r in hrs.items()}
+    if min(dry.values()) >= 0.7 * n:
+        return "dry for the shops", "dry for the shops"
+    if max(dry.values()) < 0.25 * n:
+        return "take a brolly", "wet nearly everywhere, so take a brolly"
+    starts = sorted(h for h in dry if all(h + j in dry for j in range(SPAN)))
+    best = max(starts, key=lambda h: (sum(dry[h + j] for j in range(SPAN)), -h))
+    h0, h1 = best, best + SPAN
+    return (f"best {_hour12(h0)} till {_hour12(h1)}",
+            f"best for the shops, {SAY[h0 % 12 or 12]} till {SAY[h1 % 12 or 12]}")
+
+
+def shop_captions(stats, gusts, paths, days):
+    """One on-screen caption per day for the shopping film, and the sentence the voice reads for it."""
+    base = day_captions(stats, gusts, paths, days)
+    shown, spoken = [], []
+    for d, g, cap in zip(days, gusts, base):
+        idx = [i for i, t in enumerate(stats.hours) if t.astimezone(LONDON).date() == d]
+        rain = rain_phrase([stats.hours[i] for i in idx], [stats.land[i] for i in idx], stats.lon, stats.lat)
+        when, say = best_time(stats, d)
+        wind = wind_word(g.mph) if g.mph >= 58 else ""
+        shown.append(", ".join(x for x in (rain, wind, when) if x))
+        wins = city_windows(stats, d)
+        notable = [f"{CITIES[i][0]}, {w[1]}" for i, w in enumerate(wins) if w[2] in ("window", "wet")][:3]
+        n_dry = sum(1 for w in wins if w[2] == "dry")
+        tail = (". ".join(notable) + ".") if notable else ("Dry in every big city." if n_dry == len(wins) else "")
+        spoken.append(f"{d:%A}: {rain.lower()}. " + (say[0].upper() + say[1:] + ". " if say else "") + tail)
+    return shown, spoken

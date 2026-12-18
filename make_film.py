@@ -32,6 +32,9 @@ def main(argv=None):
     ap.add_argument("--particles", type=int, default=9000)
     ap.add_argument("--cache", default="cache")
     ap.add_argument("--weekend", action="store_true", help="Your weekend forecast: the coming Friday to Sunday")
+    ap.add_argument("--shopping", action="store_true", help="Last Christmas shopping weekend: paper look, city dry windows")
+    ap.add_argument("--stride", type=int, default=1, help="a rough render: every nth frame, played back to the same length")
+    ap.add_argument("--scale", type=float, default=1.0, help="a rough render: frames shrunk by this")
     ap.add_argument("--plan", action="store_true", help="print the film's start time, run and colourway as JSON")
     ap.add_argument("--now", default="", help="the planned start time (ISO), so every runner makes the same film")
     ap.add_argument("--run", default="", help="the planned ECMWF run (ISO)")
@@ -42,19 +45,20 @@ def main(argv=None):
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(timezone.utc)
     fetch = Fetcher(cache_dir=a.cache or None)
     try:
-        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None, weekend=a.weekend)
+        fc = load_forecast(fetch, now, run_time=datetime.fromisoformat(a.run) if a.run else None, weekend=a.weekend or a.shopping)
     except DataError as e:
         print(f"no film: {e}", file=sys.stderr)
         return 2
     print(f"run {fc.run_label}; {fc.start:%a %H:%M} to {fc.end:%a %H:%M} UTC; days {[str(d) for d in fc.days]}",
           file=sys.stderr)
-    palette = PALETTES[a.palette] if a.palette else pick_palette(now.astimezone(LONDON).date())
+    palette = (PALETTES[a.palette] if a.palette else PALETTES["paper"] if a.shopping
+               else pick_palette(now.astimezone(LONDON).date()))
 
     if a.sheet:
         film0 = None
         frames = []
         for p in PALETTES.values():
-            film = Film(fc, p, seconds=a.seconds, fetch=fetch, particles=a.particles, made=now)
+            film = Film(fc, p, seconds=a.seconds, fetch=fetch, particles=a.particles, made=now, shopping=a.shopping)
             k = film.best_frame() if film0 is None else film0.best_frame()
             film0 = film0 or film
             t = time.time()
@@ -73,11 +77,11 @@ def main(argv=None):
     if a.plan:
         print(json.dumps({"now": now.isoformat(), "run": fc.run_time.isoformat(), "palette": palette.name}))
         return 0
-    film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles, made=now)
+    film = Film(fc, palette, seconds=a.seconds, fetch=fetch, particles=a.particles, made=now, shopping=a.shopping)
     if a.part:
         from film.encode import write_part
         i, n = (int(v) for v in a.part.split("/"))
-        return write_part(film, a.out, i, n)
+        return write_part(film, a.out, i, n, stride=a.stride, scale=a.scale)
     if a.finish:
         from film.encode import finish
         parts = sorted(glob.glob(os.path.join(a.finish, "**", "part-*.mp4"), recursive=True),

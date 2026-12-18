@@ -22,7 +22,7 @@ from .globe import Globe, ease as ease5
 from .gust import daily_gusts
 from .lows import LowPath, low_tracks
 from .sat import Satellite
-from .story import RainStats, day_captions
+from .story import CITIES, RainStats, city_windows, day_captions, shop_captions
 from .particles import Flow, soft_blur, wind_px
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,14 +81,17 @@ def part_of_day(t):
 
 class Film:
     def __init__(self, fc, palette, seconds=24.0, hold=END, fps=30, fetch=None, particles=9000, box=FILM_BOX, seed=3,
-                 satellite=True, marble=True, made=None):
+                 satellite=True, marble=True, made=None, shopping=False):
         self.fc, self.p, self.box, self.fps = fc, palette, box, fps
+        self.light = sum(palette.sea_top) > sum(palette.ink)          # a paper colourway, not a night one
+        self.shopping = shopping                                      # the last-Christmas-shopping-weekend film
         self.S = int(round(seconds * fps))
         self.n_frames = int(round((seconds + hold) * fps))
         self.fetch = fetch or Fetcher(cache_dir="cache")
         self.W, self.H = box.size
         n = len(fc.days)
-        self.title = ("Your weekend forecast" if fc.weekend else
+        self.title = ("Last Christmas shopping weekend" if shopping else
+                      "Your weekend forecast" if fc.weekend else
                       "The day ahead" if n == 1 else f"The next {WORDS.get(n, str(n))} days")
         self.gusts = daily_gusts(fc, box)
         self.lon2, self.lat2 = box.lonlat_grid(2)
@@ -117,7 +120,8 @@ class Film:
         # only strong colour, so the two never blur together
         sea, cool = palette.sea_bottom, palette.coast
         mix = lambda a, b, q: tuple(int(a[i] * (1 - q) + b[i] * q) for i in range(3))
-        self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.45), mix(sea, cool, 0.65), mix(sea, cool, 0.85), cool], WASH_A))
+        wash_a = [a * 0.5 for a in WASH_A] if self.light else WASH_A
+        self.wash = list(zip(WASH_MPH, [sea, mix(sea, cool, 0.45), mix(sea, cool, 0.65), mix(sea, cool, 0.85), cool], wash_a))
         self.globe = Globe(palette, box)
         self.marble = marble
         made = made or min(fc.start - timedelta(hours=1), datetime.now(fc.start.tzinfo))   # when the film is made
@@ -148,8 +152,16 @@ class Film:
 
     def captions(self):
         if getattr(self, "_caps", None) is None:
-            self._caps = day_captions(self.stats(), self.gusts, self.paths, self.fc.days)
+            if self.shopping:
+                self._caps, self._spoken = shop_captions(self.stats(), self.gusts, self.paths, self.fc.days)
+            else:
+                self._caps, self._spoken = day_captions(self.stats(), self.gusts, self.paths, self.fc.days), []
         return self._caps
+
+    def spoken(self):
+        """The sentence the voice reads for each day (shopping film)."""
+        self.captions()
+        return self._spoken
 
     def end_q(self, k):
         """0 through the forecast, rising to 1 as the closing total map takes over."""
@@ -178,6 +190,8 @@ class Film:
 
     def band_colours(self):
         """A colour per band: the palette's rain ramp stretched over the six, the driest a pale tint of the land."""
+        if self.light:                                  # dry to wet along "When the rain arrived"'s sunrise-to-blue
+            return [(238, 234, 224), (255, 224, 142), (252, 178, 112), (234, 118, 132), (178, 108, 188), (92, 118, 212)]
         land, r = np.array(self.p.land, float), [np.array(c, float) for c in self.p.rain]
         lum = lambda c: float(c @ [0.2126, 0.7152, 0.0722])
         hues = [land, r[0], r[1], r[2], r[3], r[4]]
@@ -213,20 +227,42 @@ class Film:
             self._total_img = img.resize((self.W, self.H), Image.LANCZOS)
         return self._total_img
 
-    def place_layer(self):
-        """A few towns and cities: a small dot and the name, haloed in the sea colour."""
-        if getattr(self, "_places", None) is None:
+    LABEL_DRY, LABEL_WET = (70, 140, 104), (206, 84, 88)
+
+    def place_layer(self, day=None):
+        """Towns and cities: a small dot and the name, haloed in the sea colour. In the shopping film, each big
+        city also carries its driest three hours of that day ('London 11-2'), 'dry' or 'wet'."""
+        cache = getattr(self, "_places", None)
+        if cache is None:
+            cache = self._places = {}
+        if day not in cache:
             layer = Image.new("RGBA", (self.W, self.H), (0, 0, 0, 0))
             d = ImageDraw.Draw(layer)
             ink, halo = tuple(self.p.ink), tuple(self.p.sea_bottom)
-            for name, lon, lat in PLACES:
+            if self.shopping:
+                places = list(CITIES)
+                wins = city_windows(self.stats(), day) if day is not None else None
+            else:
+                places = [(n, lo, la, "L" if n in ("Belfast", "Glasgow", "Inverness", "Plymouth", "Cardiff") else "R")
+                          for n, lo, la in PLACES]
+                wins = None
+            f_win = _font(INTER_B, 22)
+            for i, (name, lon, lat, side) in enumerate(places):
                 x, y = (float(v) for v in self.box.xy(lon, lat))
-                d.ellipse([x - 4, y - 4, x + 4, y + 4], fill=ink + (230,), outline=halo + (255,), width=2)
-                left = name in ("Belfast", "Glasgow", "Inverness", "Plymouth", "Cardiff")
-                d.text((x - 10 if left else x + 10, y), name, font=self.f_place, fill=ink + (225,),
-                       anchor="rm" if left else "lm", stroke_width=3, stroke_fill=halo + (200,))
-            self._places = layer
-        return self._places
+                d.ellipse([x - 5, y - 5, x + 5, y + 5], fill=ink + (235,), outline=halo + (255,), width=2)
+                label, kind = (wins[i][0], wins[i][2]) if wins else ("", "none")
+                col = (self.LABEL_DRY if kind == "dry" else self.LABEL_WET if kind == "wet" else tuple(self.p.wind[2]))
+                wn = self.f_place.getlength(name)
+                ww = f_win.getlength(label) if label else 0
+                total = wn + (10 + ww if label else 0)
+                x0 = x - 12 - total if side == "L" else x + 12
+                d.text((x0, y), name, font=self.f_place, fill=ink + (230,), anchor="lm", stroke_width=3,
+                       stroke_fill=halo + (210,))
+                if label:
+                    d.text((x0 + wn + 10, y), label, font=f_win, fill=col + (255,), anchor="lm", stroke_width=3,
+                           stroke_fill=halo + (210,))
+            cache[day] = layer
+        return cache[day]
 
     # ── time ──────────────────────────────────────────────────────────────────────────────────────
     def time_at(self, k):
@@ -262,16 +298,18 @@ class Film:
         cov = self.box.coverage() if cov is None else cov
         c = Image.fromarray((cov * 255).astype(np.uint8))
         thin = (np.asarray(c.filter(ImageFilter.MaxFilter(3)), np.float32) - np.asarray(c, np.float32)) / 255.0
-        edge = thin if bold <= 0 else (np.asarray(c.filter(ImageFilter.MaxFilter(5)), np.float32)
+        edge = thin if (bold <= 0 or self.light) else (np.asarray(c.filter(ImageFilter.MaxFilter(5)), np.float32)
                                        - np.asarray(c.filter(ImageFilter.MinFilter(3)), np.float32)) / 255.0
         if 0 < bold < 1:                                    # from a fine line far out to the map's bold one
             edge = thin * (1 - bold) + edge * bold
-        bright = tuple(int(v * 0.55 + 255 * 0.45) for v in self.p.coast)
+        bright = tuple(self.p.coast) if self.light else tuple(int(v * 0.55 + 255 * 0.45) for v in self.p.coast)
         line = np.zeros((self.H, self.W, 4), np.uint8)
         line[..., :3] = bright
         line[..., 3] = (np.clip(edge, 0, 1) * 255).astype(np.uint8)
         glow = np.asarray(soft_blur(Image.fromarray(line), 6)).copy()
-        glow[..., 3] = (glow[..., 3] * 0.55).astype(np.uint8)
+        if self.light:
+            glow[..., :3] = 255                                 # a pale halo round the dark coast
+        glow[..., 3] = (glow[..., 3] * (0.9 if self.light else 0.55)).astype(np.uint8)
         lift = np.zeros((self.H, self.W, 4), np.uint8)
         lift[..., :3] = tuple(int(v * 0.6 + 255 * 0.4) for v in self.p.land)
         lift[..., 3] = (cov * COAST_LIFT * 255).astype(np.uint8)
@@ -348,9 +386,16 @@ class Film:
         out = np.zeros(rate.shape + (4,), np.uint8)
         for i in range(3):
             out[..., i] = np.interp(rate, RAIN_MM, [c[i] for c in self.p.rain])
-        a = np.interp(rate, RAIN_A_MM, RAIN_A)
+        a = np.interp(rate, *self._rain_alpha())
         out[..., 3] = (a * (1 if fade is None else fade)) * 255
         return out
+
+    def _rain_alpha(self):
+        """(mm/h stops, opacity): the paper colourways keep drizzle faint so the sea stays clean, and let rain
+        read in strong colour from about half a millimetre."""
+        if self.light:
+            return [0.05, 0.4, 1.0, 3.0, 8.0], [0.0, 0.34, 0.66, 0.84, 0.94]
+        return RAIN_A_MM, RAIN_A
 
     # ── isobars ───────────────────────────────────────────────────────────────────────────────────
     def _pressure(self, t):
@@ -371,7 +416,7 @@ class Film:
         line = np.clip(1.0 - np.abs(frac) / (np.hypot(gx, gy) * 1.7 + 1e-6), 0, 1)
         layer = np.zeros((self.H, self.W, 4), np.uint8)
         layer[..., :3] = self.p.ink
-        layer[..., 3] = (line * ISOBAR_ALPHA * fade * 255).astype(np.uint8)
+        layer[..., 3] = (line * ISOBAR_ALPHA * (0.6 if self.light else 1.0) * fade * 255).astype(np.uint8)
         return Image.fromarray(layer)
 
     def isobar_labels(self, t):
@@ -696,7 +741,15 @@ class Film:
         img.alpha_composite(self.county_layer())
         img.alpha_composite(self._coast)
         img.alpha_composite(self.label_layer(t))
-        img.alpha_composite(self.place_layer())
+        if self.shopping:                               # each day's best hours, cross-fading as the day changes
+            di, da = self._fade_pair(self.days_at, k)
+            pl = self.place_layer(self.fc.days[di])
+            if da < 0.999:
+                pl = pl.copy()
+                pl.putalpha(pl.getchannel("A").point(lambda v: int(v * da)))
+            img.alpha_composite(pl)
+        else:
+            img.alpha_composite(self.place_layer())
         img.alpha_composite(self.lows_layer(t))
         q = self.end_q(k)
         if q > 0:                                       # the close: the period's rain added up, on a quiet map
@@ -767,6 +820,10 @@ class Film:
         sea = np.array(self.p.sea_top, np.float32) * (1 - t) + np.array(self.p.sea_bottom, np.float32) * t
         sea = np.broadcast_to(sea, (self.H, self.W, 3))
         landc = np.array(self.p.land, np.float32)
+        if self.light:                                          # a pastel earth that bleaches to the paper map as it lands
+            g = smooth((s - 0.5) / 0.45)
+            sea = np.array((182, 208, 242), np.float32) * (1 - g) + sea * g
+            landc = np.array((252, 242, 226), np.float32) * (1 - g) + landc * g
         earth = sea * (1 - land[..., None]) + landc * land[..., None]
         k = 1 - smooth((s - 0.45) / 0.45)                     # Blue Marble's relief, gone before the map takes over
         if self.marble and k > 0:
@@ -774,12 +831,16 @@ class Film:
             on_sea = np.clip(0.8 + 2.6 * (rel - 0.12), 0.65, 1.6)            # shelves light, deeps dark
             on_land = np.clip(0.62 + 1.25 * (rel - 0.25), 0.5, 1.5)          # deserts and mountains light, forest dark
             fac = on_sea * (1 - land) + on_land * land
+            if self.light:                                                   # a gentle relief, not a heavy one
+                fac = 1 + (fac - 1) * 0.45
             earth = earth * (1 + (fac - 1) * k)[..., None]
             snow = np.clip((rel - 0.62) / 0.25, 0, 1) * land * k             # ice and snow towards the ink
-            earth = earth + (np.array(self.p.ink, np.float32) * 0.9 - earth) * (snow * 0.7)[..., None]
+            tone = np.array((255, 252, 246) if self.light else np.array(self.p.ink) * 0.9, np.float32)
+            earth = earth + (tone - earth) * (snow * 0.7)[..., None]
         shade = 1 - 0.5 * (1 - e) * (1 - mu) ** 1.6                       # rounder far out, flat as it lands
         rim = (1 - mu) ** 5 * 0.55 * (1 - e)
-        earth = earth * shade[..., None] + np.array(self.p.coast, np.float32) * rim[..., None]
+        rimc = np.array((255, 240, 224) if self.light else self.p.coast, np.float32)
+        earth = earth * shade[..., None] + rimc * rim[..., None]
         img = np.where(hit[..., None], earth, self._sky_at(s))
         out = Image.fromarray(img.clip(0, 255).astype(np.uint8)).convert("RGBA")
         out.alpha_composite(self._twinkles(s, v, hit | (glow > 0.02)))
@@ -789,7 +850,8 @@ class Film:
         cloud = self.sat.at(s / 0.85, la, lo) if self.sat is not None else None
         if cloud is not None:                                  # the last six hours of real cloud, in the colourway
             ca = cloud * hit * (1 - 0.85 * smooth((s - 0.6) / 0.35))
-            tint = np.array(self.p.coast, np.float32) * 0.55 + np.array(self.p.ink, np.float32) * 0.45
+            tint = (np.array((255, 255, 255), np.float32) if self.light else
+                    np.array(self.p.coast, np.float32) * 0.55 + np.array(self.p.ink, np.float32) * 0.45)
             col = np.zeros((self.H, self.W, 4), np.uint8)
             col[..., :3] = (tint * (0.8 + 0.2 * cloud[..., None])).clip(0, 255)
             col[..., 3] = (ca ** 0.85 * 0.88 * 255).astype(np.uint8)
@@ -816,9 +878,10 @@ class Film:
         gr = math.sqrt(hit.sum() / math.pi) if len(xs) else 0.0
         yy, xx = np.mgrid[0:self.H, 0:self.W].astype(np.float32)
         lit = np.clip(0.5 + 0.8 * ((gx - xx) * 0.7071 + (gy - yy) * 0.7071) / max(gr, 1.0), 0, 1) ** 1.6
-        bright = np.array(self.p.coast, np.float32) * 0.4 + 255 * 0.6
+        base = np.array((214, 224, 255) if self.light else self.p.coast, np.float32)
+        bright = np.array((255, 238, 214), np.float32) if self.light else base * 0.4 + 255 * 0.6
         air = np.zeros((self.H, self.W, 4), np.uint8)
-        air[..., :3] = (np.array(self.p.coast, np.float32) * (1 - lit[..., None]) + bright * lit[..., None]).astype(np.uint8)
+        air[..., :3] = (base * (1 - lit[..., None]) + bright * lit[..., None]).astype(np.uint8)
         wide = np.clip(glow * (0.55 + 1.2 * lit), 0, 1)
         inner = np.where(hit, (1 - mu) ** 6 * lit * 1.4, 0)                 # the lit limb from inside the globe
         air[..., 3] = (np.clip(wide + inner, 0, 1) * (1 - e ** 3) * 255).astype(np.uint8)
@@ -843,7 +906,7 @@ class Film:
         sx, sy = gx - gr * 0.7071 * 1.015, gy - gr * 0.7071 * 1.015            # just behind the upper-left limb
         sx, sy = sx - 40 * s, sy - 40 * s
         warm = np.array(self.p.wind[2], np.float32) * 0.5 + 255 * 0.5
-        cool = np.array(self.p.coast, np.float32) * 0.6 + 255 * 0.4
+        cool = np.array((206, 222, 255) if self.light else np.array(self.p.coast) * 0.6 + 255 * 0.4, np.float32)
         H, W = self.H, self.W
         yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
         rr = np.hypot(xx - sx, yy - sy)
@@ -883,6 +946,8 @@ class Film:
     def _make_sky(self):
         """The fixed night sky in the colourway: a deep gradient, faint pastel nebula, a soft Milky Way with its
         dust of tiny stars, and thousands of faint stars in several tints. Float RGB, larger than the frame."""
+        if self.light:
+            return self._make_sky_light()
         pw, ph = self.SKY_PAD
         W, H = self.W + pw, self.H + ph
         rng = np.random.default_rng(21)
@@ -940,6 +1005,56 @@ class Film:
                 tint = tints[rng.integers(0, len(tints))] * 0.45 + 255 * 0.55
                 heroes.append((x, y, 2.2 + rng.random() * 1.2, tuple(int(c) for c in tint), rng.random() * 6.28,
                                1.2 + rng.random() * 1.6))
+        self._bright += heroes
+
+    def _make_sky_light(self):
+        """A pastel dawn for the paper colourways: periwinkle fading through orchid to peach, a luminous ribbon
+        of pale light, a dust of tiny sparkles and a few bright ones that twinkle."""
+        pw, ph = self.SKY_PAD
+        W, H = self.W + pw, self.H + ph
+        rng = np.random.default_rng(21)
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        t = (yy / H)[..., None]
+        top, mid, bot = (np.array(c, np.float32) for c in ((146, 164, 224), (214, 174, 212), (252, 206, 180)))
+        sky = np.where(t < 0.55, top + (mid - top) * (t / 0.55), mid + (bot - mid) * ((t - 0.55) / 0.45))
+
+        def noise(scale, seed):
+            r = np.random.default_rng(seed).random((H // scale + 2, W // scale + 2)).astype(np.float32)
+            im = Image.fromarray((r * 255).astype(np.uint8)).resize((W, H), Image.BICUBIC)
+            return np.asarray(im.filter(ImageFilter.GaussianBlur(scale / 3)), np.float32) / 255.0
+
+        d = (yy - (0.18 * H + 0.55 * xx)) / (0.16 * H)
+        along = np.clip(xx / W, 0, 1)[..., None]
+        pale = [np.array(c, np.float32) for c in ((255, 244, 222), (226, 240, 255), (255, 224, 240))]
+        col = np.where(along < 0.5, pale[0] * (1 - along * 2) + pale[1] * (along * 2),
+                       pale[1] * (2 - along * 2) + pale[2] * (along * 2 - 1))
+        clouds = 0.45 + 0.55 * noise(70, 4) * np.clip(noise(28, 5) * 1.7 - 0.2, 0, 1.4)
+        band = (np.exp(-d * d * 1.3) * 0.7 + np.exp(-d * d * 6) * 0.4) * clouds
+        sky += (col - sky) * np.clip(band * 0.5 + np.exp(-d * d * 0.35) * 0.08, 0, 0.75)[..., None]
+        n_all, n_band = 3500, 9000
+        xs = np.concatenate([rng.random(n_all) * W, rng.random(n_band * 3) * W])
+        ys = np.concatenate([rng.random(n_all) * H, rng.random(n_band * 3) * H])
+        keep = np.ones(len(xs), bool)
+        dd = (ys[n_all:] - (0.18 * H + 0.55 * xs[n_all:])) / (0.16 * H)
+        keep[n_all:] = rng.random(len(dd)) < np.exp(-dd * dd * 1.5) * 0.6
+        xs, ys = xs[keep], ys[keep]
+        b = rng.random(len(xs)) ** 3
+        dust = np.zeros((H, W), np.float32)
+        np.add.at(dust, (ys.astype(int).clip(0, H - 1), xs.astype(int).clip(0, W - 1)), 0.3 + 0.7 * b)
+        dust = np.maximum(dust, np.asarray(soft_blur(Image.fromarray((dust.clip(0, 1) * 255).astype(np.uint8)).convert("RGBA"),
+                                                     0.7), np.float32)[..., 0] / 255 * 1.3)
+        sky = sky + (255 - sky) * np.clip(dust * 0.85, 0, 1)[..., None]
+        self._sky = sky.clip(0, 255)
+        tints = [(255, 255, 255), (255, 240, 220), (228, 238, 255), (255, 228, 242)]
+        self._bright = [(rng.random() * W, rng.random() * H, 0.5 + rng.random() ** 2 * 1.0,
+                         tints[rng.integers(0, len(tints))], rng.random() * 6.28, 1.5 + rng.random() * 2.5)
+                        for _ in range(70)]
+        heroes = []
+        while len(heroes) < 12:
+            x, y = rng.random() * W, rng.random() * H
+            if all((x - a) ** 2 + (y - b) ** 2 > 230 ** 2 for a, b, *_ in heroes):
+                heroes.append((x, y, 2.2 + rng.random() * 1.2, tints[rng.integers(0, len(tints))],
+                               rng.random() * 6.28, 1.2 + rng.random() * 1.6))
         self._bright += heroes
 
     def _sky_at(self, s):
@@ -1001,9 +1116,9 @@ class Film:
         veil[..., 3] = (a * 255)[:, None]
         img.alpha_composite(Image.fromarray(veil))
         d = ImageDraw.Draw(img)
-        big = _font(GLOOCK, 150)
         words = self.title.split(" ")
         lines = [" ".join(words[:2]), " ".join(words[2:])] if len(words) > 2 else [self.title]
+        big = self._fit_w(max(lines, key=len), GLOOCK, 150, 990)
         items = [((X0, 262), "warmsector.com", self.f_kicker, self.p.muted)]
         items += [((X0 - 6, 300 + 150 * i), line, big, self.p.ink) for i, line in enumerate(lines)]
         boxes = []

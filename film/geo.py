@@ -100,9 +100,10 @@ class MapBox:
         return np.clip(edge / 255.0, 0, 1)
 
 
-# The UK from Shetland's top (y ~570, under the words) to the Lizard (y ~1640), full bleed below, the Atlantic
-# to the west and the near continent to the east.
-FILM_BOX = MapBox.fit(60.86, 570, 49.95, 1640, -3.4, (1080, 1920))
+# The UK from the north coast (Dunnet Head, y ~640, under the words; Orkney runs up under them and Shetland is left
+# out so the country is a quarter bigger) to the Lizard (y ~1670), full bleed below, the Atlantic to the west and the
+# near continent to the east.
+FILM_BOX = MapBox.fit(58.9, 610, 49.95, 1672, -3.0, (1080, 1920))
 
 
 # ── counties ───────────────────────────────────────────────────────────────────────────────────────

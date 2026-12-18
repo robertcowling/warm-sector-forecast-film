@@ -14,8 +14,10 @@ import tempfile
 from datetime import datetime, timezone
 
 import imageio_ffmpeg
+from PIL import Image
 
 from .data import LONDON
+from .story import CITIES, city_windows
 
 MAX_BYTES = 20 * 1024 * 1024 - 256 * 1024
 
@@ -107,23 +109,32 @@ def facts(film):
         "deepest_low": low,
         "seconds": round(film.n_video / film.fps, 2),
         "captions": film.captions() if film.fc.rain else [],
+        "spoken": film.spoken() if film.fc.rain else [],
+        "cities": ({d.isoformat(): [{"city": c[0], "window": w[0], "say": w[1], "kind": w[2]}
+                                    for c, w in zip(CITIES, city_windows(film.stats(), d))] for d in film.fc.days}
+                   if film.shopping and film.fc.rain else None),
         "wettest": dict(zip(("mm", "county"), film.stats().wettest())) if film.fc.rain else None,
         "day_starts_s": [round((film.lead + film.day_start(i)) / film.fps, 2) for i in range(len(film.fc.days))],
         "close_s": round((film.lead + film.S) / film.fps, 2),
     }
 
 
-def write_part(film, out, i, n, crf=20, progress=print):
-    """Section i of n (frames split evenly) as out/part-i.mp4."""
+def write_part(film, out, i, n, crf=20, progress=print, stride=1, scale=1.0):
+    """Section i of n (frames split evenly) as out/part-i.mp4. A rough render takes every `stride`th frame, played
+    back at fps/stride so the film keeps its length, shrunk by `scale`."""
     os.makedirs(out, exist_ok=True)
-    k0, k1 = film.n_video * i // n, film.n_video * (i + 1) // n
+    ks = list(range(0, film.n_video, stride))
+    a, b = len(ks) * i // n, len(ks) * (i + 1) // n
 
     def frames():
-        for k in range(k0, k1):
-            if (k - k0) % 30 == 0:
-                progress(f"  frame {k} ({k0}-{k1 - 1})")
-            yield film.video_frame(k)
-    encode(frames(), os.path.join(out, f"part-{i}.mp4"), fps=film.fps, crf=crf)
+        for j, k in enumerate(ks[a:b]):
+            if j % 15 == 0:
+                progress(f"  frame {k} (part {i}: {a}-{b - 1} of {len(ks)})")
+            img = film.video_frame(k)
+            if scale != 1.0:
+                img = img.resize((int(img.width * scale) // 2 * 2, int(img.height * scale) // 2 * 2), Image.LANCZOS)
+            yield img
+    encode(frames(), os.path.join(out, f"part-{i}.mp4"), fps=film.fps / stride, crf=crf if scale == 1.0 else 26)
     return 0
 
 

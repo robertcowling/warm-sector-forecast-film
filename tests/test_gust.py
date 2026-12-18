@@ -59,8 +59,8 @@ def test_mapbox_round_trip_and_uk_placement():
     x, y = FILM_BOX.xy(lon, lat)
     gl, ga = FILM_BOX.lonlat_grid(1)
     assert abs(gl[int(y), int(x)] - lon) < 0.05 and abs(ga[int(y), int(x)] - lat) < 0.05
-    assert 550 <= FILM_BOX.xy(-1.0, 60.85)[1] <= 590           # Shetland's top under the words
-    assert 1620 <= FILM_BOX.xy(-5.2, 49.95)[1] <= 1660         # the Lizard, map full bleed below
+    assert 590 <= FILM_BOX.xy(-3.4, 58.65)[1] <= 680          # Dunnet Head under the words (Shetland is off the top)
+    assert 1650 <= FILM_BOX.xy(-5.2, 49.95)[1] <= 1690         # the Lizard, map full bleed below
 
 
 def test_land_mask_has_britain_and_ireland_not_sea():
